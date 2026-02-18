@@ -1,0 +1,41 @@
+# AI Assistant 依赖
+
+# 核心框架
+fastapi>=0.109.0
+uvicorn[standard]>=0.27.0
+pydantic>=2.5.0
+
+# 数据库
+sqlalchemy>=2.0.0
+asyncpg>=0.29.0
+psycopg2-binary>=2.9.0
+
+# Redis
+redis>=5.0.0
+
+# 向量数据库
+chromadb>=0.4.0
+sentence-transformers>=2.2.0
+
+# 认证
+python-jose[cryptography]>=3.3.0
+passlib[bcrypt]>=1.7.4
+
+# 监控
+prometheus-client>=0.19.0
+
+# AI SDK
+zhipuai>=2.0.0
+
+# 代码执行
+docker>=6.0.0
+
+# 工具
+pyyaml>=6.0
+httpx>=0.26.0
+python-multipart>=0.0.6
+
+# 测试
+pytest>=8.0.0
+pytest-cov>=4.1.0
+pytest-asyncio>=0.23.0

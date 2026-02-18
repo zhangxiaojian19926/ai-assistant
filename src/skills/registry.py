@@ -1,0 +1,187 @@
+"""
+技能注册表
+管理所有可用技能
+"""
+
+from typing import Dict, List, Optional, Type, Any
+import logging
+import importlib
+import os
+from pathlib import Path
+
+from .base import BaseSkill, SkillResult
+
+logger = logging.getLogger(__name__)
+
+
+class SkillRegistry:
+    """
+    技能注册表
+    
+    负责：
+    - 技能注册
+    - 技能发现
+    - 技能调用
+    """
+    
+    def __init__(self):
+        """初始化注册表"""
+        self.skills: Dict[str, BaseSkill] = {}
+        self._load_builtin_skills()
+        logger.info(f"技能注册表初始化完成，已加载 {len(self.skills)} 个技能")
+    
+    def register(self, skill: BaseSkill) -> None:
+        """
+        注册技能
+        
+        Args:
+            skill: 技能实例
+        """
+        if skill.name in self.skills:
+            logger.warning(f"技能已存在，将被覆盖: {skill.name}")
+        
+        self.skills[skill.name] = skill
+        logger.info(f"技能注册: {skill.name}")
+    
+    def unregister(self, name: str) -> bool:
+        """
+        注销技能
+        
+        Args:
+            name: 技能名称
+        
+        Returns:
+            是否成功
+        """
+        if name in self.skills:
+            del self.skills[name]
+            logger.info(f"技能注销: {name}")
+            return True
+        return False
+    
+    def get(self, name: str) -> Optional[BaseSkill]:
+        """
+        获取技能
+        
+        Args:
+            name: 技能名称
+        
+        Returns:
+            技能实例
+        """
+        return self.skills.get(name)
+    
+    def has(self, name: str) -> bool:
+        """检查技能是否存在"""
+        return name in self.skills
+    
+    def list(self) -> List[Dict[str, Any]]:
+        """
+        列出所有技能
+        
+        Returns:
+            技能信息列表
+        """
+        return [skill.get_info() for skill in self.skills.values()]
+    
+    async def call(self, name: str, **kwargs) -> SkillResult:
+        """
+        调用技能
+        
+        Args:
+            name: 技能名称
+            **kwargs: 参数
+        
+        Returns:
+            执行结果
+        """
+        skill = self.get(name)
+        
+        if not skill:
+            return SkillResult(
+                success=False,
+                error=f"技能不存在: {name}"
+            )
+        
+        # 验证参数
+        if not skill.validate(**kwargs):
+            return SkillResult(
+                success=False,
+                error=f"参数验证失败"
+            )
+        
+        # 执行
+        try:
+            result = await skill.execute(**kwargs)
+            logger.info(f"技能执行成功: {name}")
+            return result
+        except Exception as e:
+            logger.error(f"技能执行失败: {name}, 错误: {e}")
+            return SkillResult(
+                success=False,
+                error=str(e)
+            )
+    
+    def _load_builtin_skills(self) -> None:
+        """加载内置技能"""
+        # 导入内置技能
+        try:
+            from .builtin.code_execute import CodeExecuteSkill
+            from .builtin.code_generate import CodeGenerateSkill
+            from .builtin.qa import QASkill
+            from .builtin.web_search import WebSearchSkill
+            
+            self.register(CodeExecuteSkill())
+            self.register(CodeGenerateSkill())
+            self.register(QASkill())
+            self.register(WebSearchSkill())
+            
+        except ImportError as e:
+            logger.warning(f"部分内置技能加载失败: {e}")
+    
+    def load_from_directory(self, directory: str) -> int:
+        """
+        从目录加载技能
+        
+        Args:
+            directory: 目录路径
+        
+        Returns:
+            加载的技能数量
+        """
+        loaded = 0
+        skill_dir = Path(directory)
+        
+        if not skill_dir.exists():
+            logger.warning(f"技能目录不存在: {directory}")
+            return 0
+        
+        for file_path in skill_dir.glob("*.py"):
+            if file_path.name.startswith("_"):
+                continue
+            
+            try:
+                module_name = file_path.stem
+                spec = importlib.util.spec_from_file_location(module_name, file_path)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                
+                # 查找 Skill 类
+                for attr_name in dir(module):
+                    attr = getattr(module, attr_name)
+                    if isinstance(attr, type) and issubclass(attr, BaseSkill) and attr != BaseSkill:
+                        skill = attr()
+                        self.register(skill)
+                        loaded += 1
+            
+            except Exception as e:
+                logger.error(f"加载技能失败: {file_path}, 错误: {e}")
+        
+        return loaded
+    
+    def get_stats(self) -> Dict[str, Any]:
+        """获取统计信息"""
+        return {
+            "total_skills": len(self.skills),
+            "skill_names": list(self.skills.keys())
+        }
