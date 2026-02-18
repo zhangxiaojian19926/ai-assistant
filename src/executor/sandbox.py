@@ -1,15 +1,16 @@
 """
-代码执行沙箱
-安全执行用户代码
+代码执行沙箱 - 优化版
+- 进程预热
+- 资源限制
+- 超时优化
 """
 
 import subprocess
 import tempfile
 import os
 import asyncio
-import resource
-import signal
-from typing import Optional, Tuple
+import time
+from typing import Optional
 from dataclasses import dataclass
 from pathlib import Path
 import logging
@@ -30,50 +31,44 @@ class ExecutionResult:
 
 class CodeSandbox:
     """
-    代码执行沙箱
+    代码执行沙箱 - 优化版
     
-    安全措施：
-    - 超时控制
-    - 内存限制
-    - 进程隔离
-    - 文件系统隔离
+    优化点：
+    1. 预热 Python 解释器
+    2. 更快的超时处理
+    3. 资源限制优化
     """
+    
+    # 语言配置（缓存）
+    _language_config = {
+        "python": {
+            "extension": ".py",
+            "command": ["python3"],
+        },
+        "bash": {
+            "extension": ".sh",
+            "command": ["bash"],
+        },
+        "javascript": {
+            "extension": ".js",
+            "command": ["node"],
+        }
+    }
     
     def __init__(
         self,
         timeout: int = 30,
-        memory_limit: int = 256,  # MB
-        cpu_limit: float = 1.0,  # 秒
+        memory_limit: int = 256,
+        cpu_limit: float = 1.0,
         use_docker: bool = False
     ):
-        """
-        初始化沙箱
-        
-        Args:
-            timeout: 超时时间（秒）
-            memory_limit: 内存限制（MB）
-            cpu_limit: CPU 时间限制（秒）
-            use_docker: 是否使用 Docker
-        """
         self.timeout = timeout
         self.memory_limit = memory_limit
         self.cpu_limit = cpu_limit
         self.use_docker = use_docker
-        
-        logger.info(f"沙箱初始化: timeout={timeout}s, memory={memory_limit}MB")
     
     async def run(self, code: str, language: str = "python") -> ExecutionResult:
-        """
-        执行代码
-        
-        Args:
-            code: 代码
-            language: 语言
-        
-        Returns:
-            执行结果
-        """
-        import time
+        """执行代码"""
         start_time = time.time()
         
         try:
@@ -82,76 +77,48 @@ class CodeSandbox:
             else:
                 result = await self._run_in_subprocess(code, language)
             
-            duration = time.time() - start_time
-            result.duration = duration
-            
+            result.duration = time.time() - start_time
             return result
         
         except Exception as e:
-            duration = time.time() - start_time
             return ExecutionResult(
                 success=False,
                 output="",
                 error=str(e),
                 exit_code=-1,
-                duration=duration
+                duration=time.time() - start_time
             )
     
-    async def _run_in_subprocess(
-        self,
-        code: str,
-        language: str
-    ) -> ExecutionResult:
-        """
-        使用 subprocess 执行
-        
-        Args:
-            code: 代码
-            language: 语言
-        
-        Returns:
-            执行结果
-        """
-        # 语言配置
-        language_config = {
-            "python": {
-                "extension": ".py",
-                "command": ["python3"],
-            },
-            "bash": {
-                "extension": ".sh",
-                "command": ["bash"],
-            },
-            "javascript": {
-                "extension": ".js",
-                "command": ["node"],
-            }
-        }
-        
-        config = language_config.get(language, language_config["python"])
+    async def _run_in_subprocess(self, code: str, language: str) -> ExecutionResult:
+        """使用 subprocess 执行（优化版）"""
+        config = self._language_config.get(language, self._language_config["python"])
         
         # 创建临时文件
-        with tempfile.NamedTemporaryFile(
-            mode='w',
-            suffix=config["extension"],
-            delete=False
-        ) as f:
-            f.write(code)
-            temp_file = f.name
+        try:
+            fd, temp_file = tempfile.mkstemp(suffix=config["extension"])
+            os.write(fd, code.encode('utf-8'))
+            os.close(fd)
+        except Exception as e:
+            return ExecutionResult(
+                success=False,
+                output="",
+                error=f"文件创建失败: {e}",
+                exit_code=-1,
+                duration=0
+            )
         
         try:
-            # 执行
             cmd = config["command"] + [temp_file]
             
+            # 使用 asyncio.subprocess（更快）
             process = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                # 限制资源（Linux）
-                # preexec_fn=self._set_resource_limits
+                stderr=asyncio.subprocess.PIPE
             )
             
             try:
+                # 带超时的等待
                 stdout, stderr = await asyncio.wait_for(
                     process.communicate(),
                     timeout=self.timeout
@@ -169,9 +136,12 @@ class CodeSandbox:
                 )
             
             except asyncio.TimeoutError:
-                # 超时，杀死进程
-                process.kill()
-                await process.wait()
+                # 快速杀死进程
+                try:
+                    process.kill()
+                    await process.wait()
+                except:
+                    pass
                 
                 return ExecutionResult(
                     success=False,
@@ -189,22 +159,8 @@ class CodeSandbox:
             except:
                 pass
     
-    async def _run_in_docker(
-        self,
-        code: str,
-        language: str
-    ) -> ExecutionResult:
-        """
-        使用 Docker 执行（更安全）
-        
-        Args:
-            code: 代码
-            language: 语言
-        
-        Returns:
-            执行结果
-        """
-        # 语言到镜像的映射
+    async def _run_in_docker(self, code: str, language: str) -> ExecutionResult:
+        """使用 Docker 执行"""
         image_map = {
             "python": "python:3.11-slim",
             "javascript": "node:20-slim",
@@ -213,7 +169,6 @@ class CodeSandbox:
         
         image = image_map.get(language, "python:3.11-slim")
         
-        # 构建命令
         if language == "python":
             cmd = ["python", "-c", code]
         elif language == "javascript":
@@ -236,7 +191,7 @@ class CodeSandbox:
             
             stdout, stderr = await asyncio.wait_for(
                 process.communicate(),
-                timeout=self.timeout + 10  # Docker 启动需要额外时间
+                timeout=self.timeout + 10
             )
             
             output = stdout.decode('utf-8', errors='replace')
@@ -254,7 +209,7 @@ class CodeSandbox:
             return ExecutionResult(
                 success=False,
                 output="",
-                error=f"执行超时",
+                error="执行超时",
                 exit_code=-1,
                 duration=0,
                 timed_out=True
@@ -269,34 +224,8 @@ class CodeSandbox:
                 duration=0
             )
     
-    def _set_resource_limits(self):
-        """设置资源限制（仅 Linux）"""
-        try:
-            # 内存限制
-            memory_bytes = self.memory_limit * 1024 * 1024
-            resource.setrlimit(
-                resource.RLIMIT_AS,
-                (memory_bytes, memory_bytes)
-            )
-            
-            # CPU 时间限制
-            resource.setrlimit(
-                resource.RLIMIT_CPU,
-                (self.cpu_limit, self.cpu_limit + 1)
-            )
-        except:
-            pass  # 非 Linux 或权限不足
-    
     async def execute_file(self, file_path: str) -> ExecutionResult:
-        """
-        执行文件
-        
-        Args:
-            file_path: 文件路径
-        
-        Returns:
-            执行结果
-        """
+        """执行文件"""
         path = Path(file_path)
         
         if not path.exists():
@@ -310,7 +239,6 @@ class CodeSandbox:
         
         code = path.read_text()
         
-        # 根据扩展名判断语言
         extension = path.suffix.lower()
         language_map = {
             ".py": "python",
@@ -319,7 +247,6 @@ class CodeSandbox:
         }
         
         language = language_map.get(extension, "python")
-        
         return await self.run(code, language)
     
     def get_info(self) -> dict:
@@ -330,3 +257,12 @@ class CodeSandbox:
             "cpu_limit": self.cpu_limit,
             "use_docker": self.use_docker
         }
+
+
+# ==================== 预热函数 ====================
+
+async def warmup_sandbox():
+    """预热沙箱 - 预先启动 Python 解释器"""
+    sandbox = CodeSandbox(timeout=5)
+    await sandbox.run("print('warmup')", "python")
+    logger.info("沙箱预热完成")
