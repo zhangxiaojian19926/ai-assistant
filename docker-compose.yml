@@ -1,0 +1,71 @@
+version: '3.8'
+
+services:
+  ai-assistant:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ai-assistant
+    ports:
+      - "8000:8000"
+    environment:
+      - API_KEY=${API_KEY:-change-me-in-production}
+      - ENABLE_AUTH=${ENABLE_AUTH:-true}
+      - USE_DOCKER=${USE_DOCKER:-true}
+      - ENV=${ENV:-production}
+      - MEMORY_LIMIT=${MEMORY_LIMIT:-256}
+      - CPU_LIMIT=${CPU_LIMIT:-1.0}
+      - EXECUTION_TIMEOUT=${EXECUTION_TIMEOUT:-30}
+      - MAX_CODE_LENGTH=${MAX_CODE_LENGTH:-50000}
+      - MAX_MESSAGE_LENGTH=${MAX_MESSAGE_LENGTH:-10000}
+    volumes:
+      # Docker socket（用于代码执行隔离）
+      - /var/run/docker.sock:/var/run/docker.sock
+      # 数据持久化（可选）
+      - ./data:/app/data
+      - ./logs:/app/logs
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import requests; requests.get('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+    networks:
+      - ai-network
+
+  # 可选：Nginx 反向代理
+  nginx:
+    image: nginx:alpine
+    container_name: ai-assistant-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - ai-assistant
+    restart: unless-stopped
+    networks:
+      - ai-network
+    profiles:
+      - production
+
+networks:
+  ai-network:
+    driver: bridge
+
+# 使用示例：
+# 
+# 开发环境：
+#   docker-compose up
+#
+# 生产环境（带 Nginx）：
+#   docker-compose --profile production up -d
+#
+# 查看日志：
+#   docker-compose logs -f ai-assistant
+#
+# 停止：
+#   docker-compose down

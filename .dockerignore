@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+ENV/
+
+# 测试
+.pytest_cache/
+.coverage
+htmlcov/
+tests/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+.claude/
+
+# 数据和日志
+data/
+logs/
+*.db
+*.sqlite
+
+# 配置
+.env
+.env.local
+
+# Git
+.git/
+.gitignore
+
+# 文档
+docs/
+*.md
+!README.md
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 其他
+.dockerignore
+Dockerfile
+docker-compose.yml
+LICENSE
+CONTRIBUTING.md
+CHANGELOG.md
+Makefile
