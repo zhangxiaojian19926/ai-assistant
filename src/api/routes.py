@@ -1,16 +1,42 @@
 """
-FastAPI 路由定义 - 优化版
-- 懒加载模块
-- 单例缓存
-- 内存优化
-- 响应预热
+FastAPI 路由定义 - 企业安全版
+- API Key 认证
+- 输入大小限制
+- 安全响应头
+- 错误信息保护
 """
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Depends, Request
+from fastapi.security import APIKeyHeader
+from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List, Dict, Any
 import asyncio
 import logging
+import sys
+from pathlib import Path
+
+# 添加配置路径
+sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+try:
+    from config.security import (
+        API_KEY, API_KEY_HEADER, ENABLE_AUTH, PUBLIC_ROUTES,
+        MAX_CODE_LENGTH, MAX_MESSAGE_LENGTH, FORCE_HTTPS,
+        HIDE_ERROR_DETAILS, SECURITY_HEADERS, get_security_info
+    )
+except ImportError:
+    # 默认值
+    API_KEY = "change-me-in-production"
+    API_KEY_HEADER = "X-API-Key"
+    ENABLE_AUTH = True
+    PUBLIC_ROUTES = ["/", "/health", "/docs", "/openapi.json", "/redoc"]
+    MAX_CODE_LENGTH = 50000
+    MAX_MESSAGE_LENGTH = 10000
+    FORCE_HTTPS = False
+    HIDE_ERROR_DETAILS = False
+    SECURITY_HEADERS = {}
 
 # 配置日志
 logger = logging.getLogger(__name__)
@@ -18,9 +44,64 @@ logger = logging.getLogger(__name__)
 # 创建 FastAPI 应用
 app = FastAPI(
     title="AI Assistant API",
-    description="企业级 AI 自动化助手 API - 优化版",
-    version="0.2.0"
+    description="企业级 AI 自动化助手 API - 安全版",
+    version="0.3.0"
 )
+
+
+# ==================== 安全中间件 ====================
+
+class SecurityMiddleware(BaseHTTPMiddleware):
+    """安全中间件 - 添加安全头"""
+    
+    async def dispatch(self, request, call_next):
+        response = await call_next(request)
+        
+        # 添加安全头
+        for header, value in SECURITY_HEADERS.items():
+            response.headers[header] = value
+        
+        return response
+
+
+class AuthMiddleware(BaseHTTPMiddleware):
+    """认证中间件"""
+    
+    async def dispatch(self, request, call_next):
+        # 跳过公开路由
+        if request.url.path in PUBLIC_ROUTES:
+            return await call_next(request)
+        
+        # 跳过静态文件和文档
+        if request.url.path.startswith(("/docs", "/redoc", "/openapi")):
+            return await call_next(request)
+        
+        # 检查认证
+        if ENABLE_AUTH:
+            api_key = request.headers.get(API_KEY_HEADER)
+            
+            if not api_key:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "缺少 API Key"}
+                )
+            
+            if api_key != API_KEY:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "无效的 API Key"}
+                )
+        
+        return await call_next(request)
+
+
+# 添加中间件
+app.add_middleware(SecurityMiddleware)
+app.add_middleware(AuthMiddleware)
+
+# 强制 HTTPS
+if FORCE_HTTPS:
+    app.add_middleware(HTTPSRedirectMiddleware)
 
 # ==================== 懒加载缓存 ====================
 
@@ -82,8 +163,15 @@ def get_mcp():
 
 class ChatRequest(BaseModel):
     """对话请求"""
-    message: str
+    message: str = Field(..., max_length=MAX_MESSAGE_LENGTH)
     session_id: Optional[str] = None
+    
+    @field_validator('message')
+    @classmethod
+    def validate_message(cls, v):
+        if len(v) > MAX_MESSAGE_LENGTH:
+            raise ValueError(f'消息长度不能超过 {MAX_MESSAGE_LENGTH} 字符')
+        return v
 
 
 class ChatResponse(BaseModel):
@@ -95,9 +183,16 @@ class ChatResponse(BaseModel):
 
 class ExecuteRequest(BaseModel):
     """代码执行请求"""
-    code: str
+    code: str = Field(..., max_length=MAX_CODE_LENGTH)
     language: str = "python"
     timeout: int = 30
+    
+    @field_validator('code')
+    @classmethod
+    def validate_code(cls, v):
+        if len(v) > MAX_CODE_LENGTH:
+            raise ValueError(f'代码长度不能超过 {MAX_CODE_LENGTH} 字符')
+        return v
 
 
 class ExecuteResponse(BaseModel):
@@ -152,13 +247,19 @@ async def health():
     """健康检查（不加载模块）"""
     return HealthResponse(
         status="healthy",
-        version="0.2.0",
+        version="0.3.0",
         components={
             "agent": _agent_cache is not None,
             "skills": _registry_cache is not None,
             "mcp": _mcp_cache is not None
         }
     )
+
+
+@app.get("/security", tags=["System"])
+async def security_status():
+    """安全状态检查"""
+    return get_security_info()
 
 
 @app.post("/api/v1/chat", response_model=ChatResponse, tags=["Chat"])
@@ -285,10 +386,32 @@ from contextlib import asynccontextmanager
 async def lifespan(app):
     """应用生命周期管理"""
     # 启动时不预加载（懒加载）
-    logger.info("AI Assistant API started (lazy mode)")
+    logger.info("AI Assistant API started (lazy mode, secure)")
     yield
     # 关闭时清理
     logger.info("AI Assistant API stopped")
 
+
 # 设置 lifespan
 app.router.lifespan_context = lifespan
+
+
+# ==================== 异常处理器 ====================
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    """全局异常处理器 - 隐藏敏感信息"""
+    logger.error(f"Unhandled exception: {exc}", exc_info=True)
+    
+    if HIDE_ERROR_DETAILS:
+        # 生产环境：返回通用错误消息
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "服务器内部错误"}
+        )
+    else:
+        # 开发环境：返回详细错误
+        return JSONResponse(
+            status_code=500,
+            content={"detail": str(exc)}
+        )

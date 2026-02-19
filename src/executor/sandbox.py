@@ -1,6 +1,7 @@
 """
-代码执行沙箱 - 优化版
-- 进程预热
+代码执行沙箱 - 企业安全版
+- Docker 隔离（默认启用）
+- 代码验证
 - 资源限制
 - 超时优化
 """
@@ -10,10 +11,29 @@ import tempfile
 import os
 import asyncio
 import time
-from typing import Optional
+import re
+from typing import Optional, List
 from dataclasses import dataclass
 from pathlib import Path
 import logging
+import sys
+
+# 添加配置路径
+sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+try:
+    from config.security import (
+        USE_DOCKER, MEMORY_LIMIT, CPU_LIMIT, EXECUTION_TIMEOUT,
+        DANGEROUS_PATTERNS, MAX_CODE_LENGTH, DISABLE_NETWORK
+    )
+except ImportError:
+    # 默认值
+    USE_DOCKER = True
+    MEMORY_LIMIT = 256
+    CPU_LIMIT = 1.0
+    EXECUTION_TIMEOUT = 30
+    DANGEROUS_PATTERNS = ["import os", "import subprocess", "eval(", "exec("]
+    MAX_CODE_LENGTH = 50000
+    DISABLE_NETWORK = True
 
 logger = logging.getLogger(__name__)
 
@@ -57,21 +77,33 @@ class CodeSandbox:
     
     def __init__(
         self,
-        timeout: int = 30,
-        memory_limit: int = 256,
-        cpu_limit: float = 1.0,
-        use_docker: bool = False
+        timeout: int = None,
+        memory_limit: int = None,
+        cpu_limit: float = None,
+        use_docker: bool = None
     ):
-        self.timeout = timeout
-        self.memory_limit = memory_limit
-        self.cpu_limit = cpu_limit
-        self.use_docker = use_docker
+        self.timeout = timeout if timeout is not None else EXECUTION_TIMEOUT
+        self.memory_limit = memory_limit if memory_limit is not None else MEMORY_LIMIT
+        self.cpu_limit = cpu_limit if cpu_limit is not None else CPU_LIMIT
+        self.use_docker = use_docker if use_docker is not None else USE_DOCKER
+        self.network_disabled = DISABLE_NETWORK
     
     async def run(self, code: str, language: str = "python") -> ExecutionResult:
-        """执行代码"""
+        """执行代码（带安全验证）"""
         start_time = time.time()
         
         try:
+            # 安全验证
+            validation_error = self._validate_code(code, language)
+            if validation_error:
+                return ExecutionResult(
+                    success=False,
+                    output="",
+                    error=validation_error,
+                    exit_code=-1,
+                    duration=time.time() - start_time
+                )
+            
             if self.use_docker:
                 result = await self._run_in_docker(code, language)
             else:
@@ -88,6 +120,21 @@ class CodeSandbox:
                 exit_code=-1,
                 duration=time.time() - start_time
             )
+    
+    def _validate_code(self, code: str, language: str) -> Optional[str]:
+        """验证代码安全性"""
+        # 检查代码长度
+        if len(code) > MAX_CODE_LENGTH:
+            return f"代码长度超限（最大 {MAX_CODE_LENGTH} 字符）"
+        
+        # 检查危险模式（仅对 Python）
+        if language == "python":
+            code_lower = code.lower()
+            for pattern in DANGEROUS_PATTERNS:
+                if pattern.lower() in code_lower:
+                    return f"检测到不允许的代码模式: {pattern}"
+        
+        return None
     
     async def _run_in_subprocess(self, code: str, language: str) -> ExecutionResult:
         """使用 subprocess 执行（优化版）"""
@@ -255,7 +302,8 @@ class CodeSandbox:
             "timeout": self.timeout,
             "memory_limit": self.memory_limit,
             "cpu_limit": self.cpu_limit,
-            "use_docker": self.use_docker
+            "use_docker": self.use_docker,
+            "network_disabled": self.network_disabled
         }
 
 

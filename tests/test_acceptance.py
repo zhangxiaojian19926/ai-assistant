@@ -480,21 +480,35 @@ class TestAcceptance_Integration:
         """集成测试：API 端到端"""
         from fastapi.testclient import TestClient
         from src.api import app
+        from dotenv import load_dotenv
+        import os
+        
+        # 加载环境变量
+        load_dotenv(Path(__file__).parent.parent / ".env")
+        
+        # 获取 API Key
+        try:
+            from config.security import API_KEY
+            api_key = API_KEY
+        except ImportError:
+            api_key = os.getenv("API_KEY", "change-me-in-production")
+        
+        headers = {"X-API-Key": api_key}
 
         client = TestClient(app)
 
-        # 1. 健康检查
+        # 1. 健康检查（无需认证）
         response = client.get("/health")
         assert response.status_code == 200
 
-        # 2. 对话
-        response = client.post("/api/v1/chat", json={"message": "测试"})
+        # 2. 对话（需要认证）
+        response = client.post("/api/v1/chat", json={"message": "测试"}, headers=headers)
         assert response.status_code == 200
 
-        # 3. 执行代码
-        response = client.post("/api/v1/execute", json={"code": "print('hello')"})
+        # 3. 执行代码（需要认证）
+        response = client.post("/api/v1/execute", json={"code": "print('hello')"}, headers=headers)
         assert response.status_code == 200
 
-        # 4. 获取技能列表
-        response = client.get("/api/v1/skills")
+        # 4. 获取技能列表（需要认证）
+        response = client.get("/api/v1/skills", headers=headers)
         assert response.status_code == 200

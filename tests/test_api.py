@@ -4,14 +4,36 @@ API 接口测试
 
 import pytest
 from fastapi.testclient import TestClient
+import os
+import sys
+from pathlib import Path
+
+# 加载环境变量
+from dotenv import load_dotenv
+env_file = Path(__file__).parent.parent / ".env"
+if env_file.exists():
+    load_dotenv(env_file)
 
 from src.api import app
 
 
 @pytest.fixture
 def client():
-    """创建测试客户端"""
-    return TestClient(app)
+    """创建测试客户端（带认证）"""
+    client = TestClient(app)
+    
+    # 获取API Key
+    try:
+        from config.security import API_KEY
+        api_key = API_KEY
+    except ImportError:
+        api_key = os.getenv("API_KEY", "change-me-in-production")
+    
+    # 为客户端添加默认头部
+    client.api_key = api_key
+    client.headers = {"X-API-Key": api_key}
+    
+    return client
 
 
 class TestRoot:
@@ -46,7 +68,8 @@ class TestChat:
         """测试简单对话"""
         response = client.post(
             "/api/v1/chat",
-            json={"message": "你好"}
+            json={"message": "你好"},
+            headers=client.headers
         )
         assert response.status_code == 200
         data = response.json()
@@ -57,7 +80,8 @@ class TestChat:
         """测试带 session 的对话"""
         response = client.post(
             "/api/v1/chat",
-            json={"message": "测试", "session_id": "test-session-123"}
+            json={"message": "测试", "session_id": "test-session-123"},
+            headers=client.headers
         )
         assert response.status_code == 200
         data = response.json()
@@ -71,7 +95,8 @@ class TestExecute:
         """测试简单代码执行"""
         response = client.post(
             "/api/v1/execute",
-            json={"code": "print('Hello, World!')"}
+            json={"code": "print('Hello, World!')"},
+            headers=client.headers
         )
         assert response.status_code == 200
         data = response.json()
@@ -82,7 +107,8 @@ class TestExecute:
         """测试错误代码执行"""
         response = client.post(
             "/api/v1/execute",
-            json={"code": "1/0"}
+            json={"code": "1/0"},
+            headers=client.headers
         )
         assert response.status_code == 200
         data = response.json()
@@ -93,7 +119,8 @@ class TestExecute:
         """测试超时"""
         response = client.post(
             "/api/v1/execute",
-            json={"code": "while True: pass", "timeout": 2}
+            json={"code": "while True: pass", "timeout": 2},
+            headers=client.headers
         )
         assert response.status_code == 200
         data = response.json()
@@ -106,7 +133,7 @@ class TestSkills:
     
     def test_list_skills(self, client):
         """测试获取技能列表"""
-        response = client.get("/api/v1/skills")
+        response = client.get("/api/v1/skills", headers=client.headers)
         assert response.status_code == 200
         data = response.json()
         assert isinstance(data, list)
@@ -115,7 +142,8 @@ class TestSkills:
         """测试调用不存在的技能"""
         response = client.post(
             "/api/v1/skills/call",
-            json={"name": "nonexistent_skill"}
+            json={"name": "nonexistent_skill"},
+            headers=client.headers
         )
         assert response.status_code == 200
         data = response.json()
@@ -127,15 +155,15 @@ class TestMCP:
     
     def test_list_tools(self, client):
         """测试获取工具列表"""
-        response = client.get("/api/v1/mcp/tools")
+        response = client.get("/api/v1/mcp/tools", headers=client.headers)
         assert response.status_code == 200
     
     def test_list_resources(self, client):
         """测试获取资源列表"""
-        response = client.get("/api/v1/mcp/resources")
+        response = client.get("/api/v1/mcp/resources", headers=client.headers)
         assert response.status_code == 200
     
     def test_list_prompts(self, client):
         """测试获取 Prompt 列表"""
-        response = client.get("/api/v1/mcp/prompts")
+        response = client.get("/api/v1/mcp/prompts", headers=client.headers)
         assert response.status_code == 200

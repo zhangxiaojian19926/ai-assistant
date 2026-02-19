@@ -121,7 +121,7 @@ for i in range(3):
     
     def test_timeout(self):
         """超时测试"""
-        sandbox = CodeSandbox(timeout=1)
+        sandbox = CodeSandbox(timeout=1, use_docker=False)  # 测试用 subprocess 模式
         
         code = """
 import time
