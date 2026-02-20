@@ -90,6 +90,8 @@ class TaskScheduler:
         self._scheduler_task: Optional[asyncio.Task] = None
         self._max_concurrent: int = 10
         self._semaphore: asyncio.Semaphore = asyncio.Semaphore(self._max_concurrent)
+        self._task_locks: Dict[str, asyncio.Lock] = {}
+        self._dispatch_lock: asyncio.Lock = asyncio.Lock()
 
         logger.info("任务调度器初始化")
 
@@ -130,6 +132,7 @@ class TaskScheduler:
         )
 
         self.tasks[task_id] = task
+        self._task_locks[task_id] = asyncio.Lock()
         logger.info(f"调度一次性任务: {name} (id={task_id})")
 
         return task_id
@@ -168,6 +171,7 @@ class TaskScheduler:
         )
 
         self.tasks[task_id] = task
+        self._task_locks[task_id] = asyncio.Lock()
         logger.info(f"调度间隔任务: {name} (id={task_id}, interval={interval_seconds}s)")
 
         return task_id
@@ -212,6 +216,7 @@ class TaskScheduler:
         )
 
         self.tasks[task_id] = task
+        self._task_locks[task_id] = asyncio.Lock()
         logger.info(f"调度 Cron 任务: {name} (id={task_id}, cron={cron_expression})")
 
         return task_id
@@ -232,6 +237,7 @@ class TaskScheduler:
         task = self.tasks[task_id]
         task.status = TaskStatus.CANCELLED
         del self.tasks[task_id]
+        self._task_locks.pop(task_id, None)
 
         logger.info(f"取消任务: {task.name} (id={task_id})")
         return True
@@ -299,17 +305,21 @@ class TaskScheduler:
         now = datetime.now()
 
         for task in list(self.tasks.values()):
-            if task.status == TaskStatus.CANCELLED:
-                continue
+            async with self._dispatch_lock:
+                if task.status in (TaskStatus.CANCELLED, TaskStatus.RUNNING, TaskStatus.FAILED):
+                    continue
 
-            if task.next_run and task.next_run <= now:
-                # 并发执行（使用信号量限制）
-                asyncio.create_task(self._execute_task_with_limit(task))
+                if task.next_run and task.next_run <= now:
+                    # 调度时原子置位，防止并发重入
+                    task.status = TaskStatus.RUNNING
+                    asyncio.create_task(self._execute_task_with_limit(task))
 
     async def _execute_task_with_limit(self, task: Task):
         """使用信号量限制执行"""
-        async with self._semaphore:
-            await self._execute_task(task)
+        task_lock = self._task_locks.setdefault(task.id, asyncio.Lock())
+        async with task_lock:
+            async with self._semaphore:
+                await self._execute_task(task)
 
     async def _execute_task(self, task: Task) -> TaskResult:
         """
@@ -323,7 +333,6 @@ class TaskScheduler:
         """
         import time
 
-        task.status = TaskStatus.RUNNING
         started_at = datetime.now()
         start_time = time.time()
 
@@ -343,6 +352,8 @@ class TaskScheduler:
 
             # 计算下次执行时间
             self._calculate_next_run(task)
+            if task.task_type != TaskType.ONCE:
+                task.status = TaskStatus.PENDING
 
             logger.info(f"任务完成: {task.name} (duration={duration:.2f}s)")
 
@@ -391,6 +402,7 @@ class TaskScheduler:
             # 如果是一次性任务，完成后移除
             if task.task_type == TaskType.ONCE and task.status == TaskStatus.COMPLETED:
                 self.tasks.pop(task.id, None)
+                self._task_locks.pop(task.id, None)
 
     def _calculate_next_run(self, task: Task):
         """计算下次执行时间"""
@@ -438,4 +450,12 @@ class TaskScheduler:
                 error="任务不存在"
             )
 
+        if task.status == TaskStatus.RUNNING:
+            return TaskResult(
+                task_id=task_id,
+                success=False,
+                error="任务正在运行"
+            )
+
+        task.status = TaskStatus.RUNNING
         return await self._execute_task(task)

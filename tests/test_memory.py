@@ -4,10 +4,6 @@
 """
 
 import unittest
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.memory.manager import MemoryManager
 

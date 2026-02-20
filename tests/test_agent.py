@@ -4,11 +4,7 @@ Agent 核心测试
 """
 
 import unittest
-import sys
 import asyncio
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.agent.core import Agent, AgentState, Intent, Plan
 
@@ -89,10 +85,10 @@ class TestAgent(unittest.TestCase):
     
     def test_agent_reset(self):
         """重置 Agent"""
-        old_session = self.agent.session_id
-        self.agent.reset()
-        
-        self.assertNotEqual(self.agent.session_id, old_session)
+        session_id = "session-test-reset"
+        self.agent.memory.add_to_short_term(session_id, {"role": "user", "content": "test"})
+        self.agent.reset(session_id)
+        self.assertEqual(len(self.agent.memory.get_short_term(session_id)), 0)
         self.assertEqual(self.agent.state, AgentState.IDLE)
     
     # ========== 异步测试 ==========
@@ -141,7 +137,7 @@ class TestAgent(unittest.TestCase):
     def test_process_greeting(self):
         """处理问候"""
         async def run():
-            return await self.agent.process("你好")
+            return await self.agent.process("你好", session_id="s1")
         
         result = asyncio.run(run())
         
@@ -153,10 +149,10 @@ class TestAgent(unittest.TestCase):
         """完整流程测试"""
         async def run():
             # 第一次请求
-            result1 = await self.agent.process("你好")
+            result1 = await self.agent.process("你好", session_id="s1")
             
             # 第二次请求
-            result2 = await self.agent.process("帮我写一个爬虫")
+            result2 = await self.agent.process("帮我写一个爬虫", session_id="s1")
             
             return result1, result2
         
@@ -165,6 +161,14 @@ class TestAgent(unittest.TestCase):
         self.assertIn("你好", r1)
         self.assertIn("爬虫", r2)
         self.assertEqual(self.agent.total_requests, 2)
+
+    def test_process_requires_session_id(self):
+        """process 必须显式传入 session_id"""
+        async def run():
+            return await self.agent.process("你好", session_id="")
+
+        with self.assertRaises(ValueError):
+            asyncio.run(run())
 
 
 class TestAgentState(unittest.TestCase):

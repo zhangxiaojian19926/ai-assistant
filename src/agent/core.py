@@ -6,10 +6,8 @@ Agent 核心模块
 import asyncio
 from typing import Optional, Dict, Any, List
 from enum import Enum
-from datetime import datetime
 import logging
 import json
-import random
 
 from src.memory.manager import MemoryManager
 
@@ -95,13 +93,12 @@ class Agent:
     5. 学习：存储经验
     """
     
-    def __init__(self, agent_id: str = "default"):
+    def __init__(self, agent_id: str = "default", memory: Optional[MemoryManager] = None):
         """初始化 Agent"""
         self.agent_id = agent_id
         self.state = AgentState.IDLE
-        self.memory = MemoryManager()
+        self.memory = memory or MemoryManager()
         self.skills = {}  # 技能注册表（后续实现）
-        self.session_id = self._generate_session_id()
         
         # 统计
         self.total_requests = 0
@@ -109,24 +106,22 @@ class Agent:
         
         logger.info(f"Agent 初始化完成: {self.agent_id}")
     
-    def _generate_session_id(self) -> str:
-        """生成唯一的会话 ID"""
-        timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
-        random_suffix = random.randint(1000, 9999)
-        return f"session_{timestamp}_{random_suffix}"
-    
     # ==================== 核心流程 ====================
     
-    async def process(self, user_input: str) -> str:
+    async def process(self, user_input: str, session_id: str) -> str:
         """
         处理用户输入
         
         Args:
             user_input: 用户输入
+            session_id: 会话 ID（显式传入）
         
         Returns:
             响应结果
         """
+        if not session_id:
+            raise ValueError("session_id 不能为空")
+
         self.total_requests += 1
         
         try:
@@ -136,7 +131,7 @@ class Agent:
             logger.info(f"感知意图: {intent.intent_type}")
             
             # 2. 检索记忆
-            context = self.memory.get_context(self.session_id, query=user_input)
+            context = self.memory.get_context(session_id, query=user_input)
             
             # 3. 规划
             self.state = AgentState.PLANNING
@@ -153,11 +148,11 @@ class Agent:
             await self.learn(user_input, result)
             
             # 6. 记录对话
-            self.memory.add_to_short_term(self.session_id, {
+            self.memory.add_to_short_term(session_id, {
                 "role": "user",
                 "content": user_input
             })
-            self.memory.add_to_short_term(self.session_id, {
+            self.memory.add_to_short_term(session_id, {
                 "role": "assistant",
                 "content": result
             })
@@ -169,7 +164,7 @@ class Agent:
         except Exception as e:
             self.state = AgentState.ERROR
             logger.error(f"处理失败: {e}")
-            return f"抱歉，处理请求时出错: {str(e)}"
+            return "抱歉，处理请求时出错"
     
     # ==================== 感知 ====================
     
@@ -360,16 +355,14 @@ class Agent:
         return {
             "agent_id": self.agent_id,
             "state": self.state.value,
-            "session_id": self.session_id,
             "total_requests": self.total_requests,
             "success_requests": self.success_requests,
             "success_rate": self.success_requests / max(1, self.total_requests),
             "memory_stats": self.memory.stats()
         }
     
-    def reset(self):
+    def reset(self, session_id: str):
         """重置 Agent"""
-        self.memory.clear_short_term(self.session_id)
-        self.session_id = self._generate_session_id()
+        self.memory.clear_short_term(session_id)
         self.state = AgentState.IDLE
         logger.info("Agent 已重置")

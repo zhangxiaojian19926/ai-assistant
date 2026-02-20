@@ -5,7 +5,6 @@ API 接口测试
 import pytest
 from fastapi.testclient import TestClient
 import os
-import sys
 from pathlib import Path
 
 # 加载环境变量
@@ -68,7 +67,7 @@ class TestChat:
         """测试简单对话"""
         response = client.post(
             "/api/v1/chat",
-            json={"message": "你好"},
+            json={"message": "你好", "session_id": "chat-simple-session"},
             headers=client.headers
         )
         assert response.status_code == 200
@@ -86,6 +85,15 @@ class TestChat:
         assert response.status_code == 200
         data = response.json()
         assert data["session_id"] == "test-session-123"
+
+    def test_chat_session_id_required(self, client):
+        """session_id 必须显式传入"""
+        response = client.post(
+            "/api/v1/chat",
+            json={"message": "测试"},
+            headers=client.headers
+        )
+        assert response.status_code == 422
 
 
 class TestExecute:
@@ -127,6 +135,15 @@ class TestExecute:
         # 超时应该返回失败
         assert data["success"] == False or data["error"] is not None
 
+    def test_execute_timeout_range_limit(self, client):
+        """timeout 应限制在 1-60 秒"""
+        response = client.post(
+            "/api/v1/execute",
+            json={"code": "print(1)", "timeout": 0},
+            headers=client.headers
+        )
+        assert response.status_code == 422
+
 
 class TestSkills:
     """技能接口测试"""
@@ -148,6 +165,17 @@ class TestSkills:
         assert response.status_code == 200
         data = response.json()
         assert data["success"] == False
+
+    def test_call_skill_whitelist_block(self, client):
+        """白名单之外的技能被拒绝"""
+        response = client.post(
+            "/api/v1/skills/call",
+            json={"name": "dangerous_skill"},
+            headers=client.headers
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["code"] == "SKILL_FORBIDDEN"
 
 
 class TestMCP:

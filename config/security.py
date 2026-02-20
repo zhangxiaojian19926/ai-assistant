@@ -8,8 +8,9 @@ from typing import List
 
 # ==================== API 认证配置 ====================
 
-# API Key（从环境变量读取，或使用默认值）
-API_KEY = os.getenv("API_KEY", "change-me-in-production")
+# API Key（从环境变量读取）
+DEFAULT_API_KEY = "change-me-in-production"
+API_KEY = os.getenv("API_KEY", "").strip()
 
 # API Key 头部名称
 API_KEY_HEADER = "X-API-Key"
@@ -129,4 +130,13 @@ def get_security_info() -> dict:
         "cpu_limit": CPU_LIMIT,
         "max_code_length": MAX_CODE_LENGTH,
         "max_message_length": MAX_MESSAGE_LENGTH,
+        "max_request_size": MAX_REQUEST_SIZE,
     }
+
+
+def validate_security_startup() -> None:
+    """启动时校验关键安全配置"""
+    if ENABLE_AUTH and (not API_KEY or API_KEY == DEFAULT_API_KEY):
+        raise RuntimeError(
+            "API_KEY 未设置或仍为默认值，已拒绝启动。请设置安全的 API_KEY 后再启动。"
+        )

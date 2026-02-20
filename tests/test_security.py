@@ -5,19 +5,15 @@
 
 import pytest
 import os
-import sys
 import asyncio
 from pathlib import Path
+from unittest.mock import patch
 
 # 加载测试环境变量
 from dotenv import load_dotenv
 env_file = Path(__file__).parent.parent / ".env"
 if env_file.exists():
     load_dotenv(env_file)
-
-# 添加项目根目录到路径
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
 
 # ==================== VUL-001: Docker 隔离测试 ====================
 
@@ -125,6 +121,22 @@ class TestAPIAuthentication:
         )
         # 可能返回 200 或 500（如果 agent 未初始化），但不应该是 401
         assert response.status_code != 401, f"有效 API Key 不应该返回 401 (key={valid_key[:10]}...)"
+
+    def test_compare_digest_used(self):
+        """认证比较应使用 hmac.compare_digest"""
+        from fastapi.testclient import TestClient
+        from src.api.routes import app
+        from config.security import API_KEY
+
+        client = TestClient(app)
+        with patch("src.api.routes.hmac.compare_digest", return_value=True) as mock_compare:
+            response = client.post(
+                "/api/v1/chat",
+                json={"message": "test", "session_id": "sec-compare"},
+                headers={"X-API-Key": API_KEY}
+            )
+            assert response.status_code != 401
+            mock_compare.assert_called()
 
 
 # ==================== VUL-003: HTTPS 加密测试 ====================
@@ -239,6 +251,22 @@ class TestInputLimits:
         
         assert result.timed_out, "无限循环应该超时"
 
+    def test_request_body_size_limit_middleware(self):
+        """请求体超限应被中间件拒绝"""
+        from fastapi.testclient import TestClient
+        from src.api.routes import app
+        from config.security import API_KEY, MAX_REQUEST_SIZE
+
+        client = TestClient(app)
+        # 让 JSON 整体长度超过 MAX_REQUEST_SIZE
+        oversized = "x" * (MAX_REQUEST_SIZE + 1024)
+        response = client.post(
+            "/api/v1/chat",
+            json={"message": oversized, "session_id": "too-large"},
+            headers={"X-API-Key": API_KEY}
+        )
+        assert response.status_code in (413, 422)
+
 
 # ==================== VUL-006: 错误信息泄露测试 ====================
 
@@ -313,6 +341,23 @@ class TestSecurityIntegration:
         
         exists = any(Path(f).exists() for f in config_files)
         assert exists, "应该有安全配置文件"
+
+    def test_default_api_key_startup_blocked(self):
+        """默认 API_KEY 应阻止启动"""
+        import subprocess
+        import sys
+        result = subprocess.run(
+            [sys.executable, "-c", "import src.api.routes"],
+            env={
+                **os.environ,
+                "ENABLE_AUTH": "true",
+                "API_KEY": "change-me-in-production",
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode != 0
+        assert "API_KEY" in result.stderr
 
 
 if __name__ == "__main__":

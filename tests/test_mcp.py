@@ -4,11 +4,7 @@ MCP 协议测试
 """
 
 import unittest
-import sys
 import asyncio
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.mcp.protocol import (
     MCPProtocol, MCPTool, MCPResource, MCPPrompt

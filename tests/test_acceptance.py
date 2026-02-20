@@ -15,11 +15,7 @@ TDD 验收测试 - 严格验证所有需求
 
 import pytest
 import os
-import sys
 from pathlib import Path
-
-# 添加项目路径
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 
 # ============================================================================
@@ -464,11 +460,11 @@ class TestAcceptance_Integration:
         agent = Agent()
 
         # 1. 用户打招呼
-        response = await agent.process("你好")
+        response = await agent.process("你好", session_id="integration-session")
         assert len(response) > 0
 
         # 2. 请求执行代码
-        response = await agent.process("执行 print('test')")
+        response = await agent.process("执行 print('test')", session_id="integration-session")
         assert len(response) > 0
 
         # 3. 检查记忆
@@ -502,7 +498,11 @@ class TestAcceptance_Integration:
         assert response.status_code == 200
 
         # 2. 对话（需要认证）
-        response = client.post("/api/v1/chat", json={"message": "测试"}, headers=headers)
+        response = client.post(
+            "/api/v1/chat",
+            json={"message": "测试", "session_id": "acceptance-session"},
+            headers=headers
+        )
         assert response.status_code == 200
 
         # 3. 执行代码（需要认证）

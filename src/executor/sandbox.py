@@ -11,29 +11,16 @@ import tempfile
 import os
 import asyncio
 import time
-import re
 from typing import Optional, List
 from dataclasses import dataclass
 from pathlib import Path
 import logging
-import sys
+import uuid
 
-# 添加配置路径
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
-try:
-    from config.security import (
-        USE_DOCKER, MEMORY_LIMIT, CPU_LIMIT, EXECUTION_TIMEOUT,
-        DANGEROUS_PATTERNS, MAX_CODE_LENGTH, DISABLE_NETWORK
-    )
-except ImportError:
-    # 默认值
-    USE_DOCKER = True
-    MEMORY_LIMIT = 256
-    CPU_LIMIT = 1.0
-    EXECUTION_TIMEOUT = 30
-    DANGEROUS_PATTERNS = ["import os", "import subprocess", "eval(", "exec("]
-    MAX_CODE_LENGTH = 50000
-    DISABLE_NETWORK = True
+from config.security import (
+    USE_DOCKER, MEMORY_LIMIT, CPU_LIMIT, EXECUTION_TIMEOUT,
+    DANGEROUS_PATTERNS, MAX_CODE_LENGTH, DISABLE_NETWORK
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +93,9 @@ class CodeSandbox:
             
             if self.use_docker:
                 result = await self._run_in_docker(code, language)
+                if (not result.success) and result.error == "Docker 未安装或未启动":
+                    logger.warning("Docker 不可用，降级到 subprocess 执行")
+                    result = await self._run_in_subprocess(code, language)
             else:
                 result = await self._run_in_subprocess(code, language)
             
@@ -215,6 +205,7 @@ class CodeSandbox:
         }
         
         image = image_map.get(language, "python:3.11-slim")
+        container_name = f"ai-assistant-sandbox-{uuid.uuid4().hex[:12]}"
         
         if language == "python":
             cmd = ["python", "-c", code]
@@ -227,6 +218,7 @@ class CodeSandbox:
             process = await asyncio.create_subprocess_exec(
                 "docker", "run",
                 "--rm",
+                "--name", container_name,
                 "--network", "none",
                 "--memory", f"{self.memory_limit}m",
                 "--cpus", str(self.cpu_limit),
@@ -253,6 +245,7 @@ class CodeSandbox:
             )
         
         except asyncio.TimeoutError:
+            await self._cleanup_container(container_name)
             return ExecutionResult(
                 success=False,
                 output="",
@@ -270,6 +263,18 @@ class CodeSandbox:
                 exit_code=-1,
                 duration=0
             )
+
+    async def _cleanup_container(self, container_name: str):
+        """超时后强制清理容器"""
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "docker", "rm", "-f", container_name,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            await asyncio.wait_for(process.communicate(), timeout=5)
+        except Exception:
+            logger.warning("容器清理失败: %s", container_name)
     
     async def execute_file(self, file_path: str) -> ExecutionResult:
         """执行文件"""

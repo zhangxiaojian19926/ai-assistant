@@ -4,11 +4,8 @@
 """
 
 import unittest
-import sys
 import asyncio
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
+from unittest.mock import AsyncMock, patch
 
 from src.skills.base import BaseSkill, SkillResult
 from src.skills.registry import SkillRegistry
@@ -197,6 +194,26 @@ class TestBuiltinSkills(unittest.TestCase):
         
         self.assertTrue(result.success)
         self.assertIn("Python", result.output)
+
+    def test_code_execute_uses_sandbox(self):
+        """code_execute 必须通过 CodeSandbox 执行"""
+        async def run():
+            with patch("src.skills.builtin.code_execute.CodeSandbox") as mock_sandbox_cls:
+                mock_sandbox = mock_sandbox_cls.return_value
+                mock_sandbox.run = AsyncMock(return_value=type("R", (), {
+                    "success": True,
+                    "output": "2",
+                    "error": "",
+                    "exit_code": 0,
+                    "duration": 0.01
+                })())
+
+                result = await self.registry.call("code_execute", code="print(1+1)")
+                return result, mock_sandbox_cls
+
+        result, mock_sandbox_cls = asyncio.run(run())
+        self.assertTrue(result.success)
+        mock_sandbox_cls.assert_called_once()
 
 
 if __name__ == "__main__":

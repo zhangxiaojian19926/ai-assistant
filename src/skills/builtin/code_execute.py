@@ -4,11 +4,7 @@
 """
 
 from ..base import BaseSkill, SkillResult
-import subprocess
-import tempfile
-import os
-import asyncio
-from typing import Optional
+from src.executor.sandbox import CodeSandbox
 
 
 class CodeExecuteSkill(BaseSkill):
@@ -45,59 +41,22 @@ class CodeExecuteSkill(BaseSkill):
             执行结果
         """
         try:
-            # 创建临时文件
-            with tempfile.NamedTemporaryFile(
-                mode='w',
-                suffix='.py',
-                delete=False
-            ) as f:
-                f.write(code)
-                temp_file = f.name
-            
-            try:
-                # 执行代码
-                result = await asyncio.create_subprocess_exec(
-                    'python3', temp_file,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE
-                )
-                
-                stdout, stderr = await asyncio.wait_for(
-                    result.communicate(),
-                    timeout=timeout
-                )
-                
-                output = stdout.decode('utf-8', errors='replace')
-                error = stderr.decode('utf-8', errors='replace')
-                
-                if result.returncode == 0:
-                    return SkillResult(
-                        success=True,
-                        output=output,
-                        data={"return_code": result.returncode}
-                    )
-                else:
-                    return SkillResult(
-                        success=False,
-                        output=output,
-                        error=error
-                    )
-            
-            except asyncio.TimeoutError:
+            safe_timeout = max(1, min(timeout, 60))
+            sandbox = CodeSandbox(timeout=safe_timeout, use_docker=True)
+            result = await sandbox.run(code, language="python")
+
+            if result.success:
                 return SkillResult(
-                    success=False,
-                    error=f"执行超时（{timeout}秒）"
+                    success=True,
+                    output=result.output,
+                    data={"return_code": result.exit_code, "duration": result.duration},
                 )
-            
-            finally:
-                # 清理临时文件
-                try:
-                    os.unlink(temp_file)
-                except:
-                    pass
-        
-        except Exception as e:
+
             return SkillResult(
                 success=False,
-                error=str(e)
+                output=result.output,
+                error=result.error or "代码执行失败",
+                data={"return_code": result.exit_code, "duration": result.duration},
             )
+        except Exception as e:
+            return SkillResult(success=False, error="代码执行失败")

@@ -275,3 +275,31 @@ class TestTaskScheduler:
 
         assert result.success == False
         assert "超时" in result.error
+
+    @pytest.mark.asyncio
+    async def test_scheduler_no_reentrant_dispatch(self, scheduler):
+        """同一任务不应被并发重入执行"""
+        started = asyncio.Event()
+        release = asyncio.Event()
+        execution_counter = 0
+
+        async def handler():
+            nonlocal execution_counter
+            execution_counter += 1
+            started.set()
+            await release.wait()
+            return "done"
+
+        task_id = scheduler.schedule_once("防重入任务", handler, delay_seconds=0)
+        task = scheduler.get_task(task_id)
+        task.next_run = datetime.now()
+
+        await scheduler._check_and_execute()
+        await started.wait()
+        await scheduler._check_and_execute()
+
+        await asyncio.sleep(0.1)
+        release.set()
+        await asyncio.sleep(0.1)
+
+        assert execution_counter == 1

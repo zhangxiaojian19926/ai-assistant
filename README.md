@@ -1,6 +1,6 @@
 # AI Assistant - 企业级自动化助手
 
-[![Version](https://img.shields.io/badge/version-0.3.0-blue.svg)](https://github.com/your-org/ai-assistant)
+[![Version](https://img.shields.io/badge/version-0.4.0-blue.svg)](https://github.com/your-org/ai-assistant)
 [![Python](https://img.shields.io/badge/python-3.11+-green.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 [![Security](https://img.shields.io/badge/security-enterprise%20grade-brightgreen.svg)](docs/SECURITY.md)
@@ -35,18 +35,22 @@
 | **问答系统** | RAG 检索、知识库 | ✅ |
 | **任务调度** | Cron/间隔/一次性任务 | ✅ |
 
-### 🔒 企业级安全（v0.3.0 新增）
+### 🔒 企业级安全（v0.4.0 全面升级）
 
 | 安全特性 | 说明 | 默认 |
 |---------|------|------|
-| **API 认证** | API Key 认证中间件 | ✅ 启用 |
+| **API 认证** | API Key 认证（hmac.compare_digest 防时序攻击） | ✅ 启用 |
+| **默认 Key 阻断** | 检测到默认 API_KEY 直接拒绝启动 | ✅ 启用 |
+| **会话隔离** | 显式 session_id 参数，无状态 Agent | ✅ 启用 |
+| **技能白名单** | 高危技能禁止对外调用 | ✅ 启用 |
 | **Docker 隔离** | 硬件级隔离执行代码 | ✅ 启用 |
-| **资源限制** | 内存/CPU/网络限制 | ✅ 启用 |
-| **代码验证** | 危险模式检测 | ✅ 启用 |
+| **超时限制** | 执行超时限制 1-60 秒 | ✅ 启用 |
+| **容器清理** | Docker 超时后强制清理容器 | ✅ 启用 |
+| **调度防重入** | 任务级 asyncio.Lock 防并发重复执行 | ✅ 启用 |
+| **统一错误处理** | 业务码 + 通用文案，详细错误仅日志 | ✅ 启用 |
 | **输入限制** | 大小/长度验证 | ✅ 启用 |
 | **HTTPS 支持** | 强制 HTTPS 重定向 | ⚙️ 可配置 |
 | **安全响应头** | HSTS/CSP/X-Frame-Options | ✅ 启用 |
-| **错误保护** | 生产环境隐藏详情 | ✅ 启用 |
 
 ---
 
@@ -124,6 +128,8 @@ curl -H "X-API-Key: $API_KEY" \
 
 ### 对话接口
 
+> ⚠️ **重要**: `session_id` 为必填参数，用于会话隔离
+
 ```bash
 curl -X POST http://localhost:8000/api/v1/chat \
   -H "X-API-Key: $API_KEY" \
@@ -194,9 +200,10 @@ ai-assistant/
 │   └── api/         # API 接口（认证中间件）
 ├── config/
 │   └── security.py  # 安全配置
-├── tests/           # 测试（197个测试全部通过）
-│   ├── test_security.py  # 安全测试（18个）
-│   ├── test_api.py       # API 测试
+├── tests/           # 测试（210个测试全部通过）
+│   ├── test_security.py    # 安全测试
+│   ├── test_attack_cases.py # 攻击用例测试（v0.4.0 新增）
+│   ├── test_api.py         # API 测试
 │   └── ...
 ├── docs/            # 文档
 │   ├── USER_GUIDE.md    # 📘 实操手册（推荐）
@@ -214,14 +221,17 @@ ai-assistant/
 ```bash
 # 运行所有测试
 source venv/bin/activate
+pip install -r test-requirements.txt
 python -m pytest tests/ -v
 
 # 运行安全测试
 python -m pytest tests/test_security.py -v
 
+# 运行攻击用例测试
+python -m pytest tests/test_attack_cases.py -v
+
 # 测试结果
-# ✅ 197 passed in 48.91s
-# ✅ 18 个安全测试全部通过
+# ✅ 210 passed
 ```
 
 ---
@@ -234,18 +244,21 @@ python -m pytest tests/test_security.py -v
 # .env 文件
 
 # ==================== API 认证 ====================
-API_KEY=change-me-in-production  # ⚠️ 必须修改！
+# ⚠️ 必须修改！使用强随机密钥（openssl rand -hex 32）
+# 检测到默认值将拒绝启动
+API_KEY=change-me-in-production
 ENABLE_AUTH=true
 
 # ==================== Docker 隔离 ====================
 USE_DOCKER=true
 MEMORY_LIMIT=256  # MB
 CPU_LIMIT=1.0     # 核心数
-EXECUTION_TIMEOUT=30  # 秒
+EXECUTION_TIMEOUT=30  # 秒（范围：1-60）
 
 # ==================== 输入限制 ====================
 MAX_CODE_LENGTH=50000      # 字符
 MAX_MESSAGE_LENGTH=10000   # 字符
+MAX_REQUEST_SIZE=10485760  # 字节（10MB）
 
 # ==================== HTTPS ====================
 FORCE_HTTPS=false
@@ -254,22 +267,28 @@ SSL_KEY_FILE=/path/to/key.pem
 
 # ==================== 环境 ====================
 ENV=development  # 或 production
+HIDE_ERROR_DETAILS=true  # 生产环境隐藏错误详情
 ```
 
 ---
 
 ## 🛡️ 安全特性
 
-### 已修复的漏洞（v0.3.0）
+### 已修复的漏洞
 
-| 漏洞 | 风险 | 修复方案 |
-|------|------|---------|
-| VUL-001: 代码执行无隔离 | 🔴 严重 | Docker 默认隔离 |
-| VUL-002: API 无认证 | 🔴 严重 | API Key 认证 |
-| VUL-003: 无 HTTPS | 🔴 严重 | HTTPS 支持 |
-| VUL-004: 代码验证可绕过 | 🟠 高 | 静态分析 |
-| VUL-005: 无输入限制 | 🟠 高 | 大小验证 |
-| VUL-006: 错误信息泄露 | 🟠 高 | 错误隐藏 |
+| 漏洞 | 风险 | 修复版本 | 修复方案 |
+|------|------|---------|---------|
+| VUL-001: 代码执行无隔离 | 🔴 严重 | v0.3.0 | Docker 默认隔离 |
+| VUL-002: API 无认证 | 🔴 严重 | v0.3.0 | API Key 认证 |
+| VUL-003: 无 HTTPS | 🔴 严重 | v0.3.0 | HTTPS 支持 |
+| VUL-004: 代码验证可绕过 | 🟠 高 | v0.3.0 | 静态分析 |
+| VUL-005: 无输入限制 | 🟠 高 | v0.3.0 | 大小验证 |
+| VUL-006: 错误信息泄露 | 🟠 高 | v0.3.0 | 错误隐藏 |
+| VUL-007: code_execute 绕过沙箱 | 🔴 严重 | v0.4.0 | 强制 CodeSandbox |
+| VUL-008: 会话隔离失效 | 🔴 严重 | v0.4.0 | 显式 session_id |
+| VUL-009: 调度器并发重入 | 🔴 严重 | v0.4.0 | asyncio.Lock |
+| VUL-010: 默认 Key 可启动 | 🟠 高 | v0.4.0 | 启动阻断校验 |
+| VUL-011: 认证时序攻击 | 🟠 高 | v0.4.0 | hmac.compare_digest |
 
 详细说明请查看 [安全文档](docs/SECURITY.md)
 
@@ -279,7 +298,7 @@ ENV=development  # 或 production
 
 | 指标 | 数值 |
 |------|------|
-| 测试覆盖 | 197 个测试 |
+| 测试覆盖 | 210 个测试 |
 | 测试通过率 | 100% |
 | 平均响应时间 | < 100ms |
 | 启动时间 | < 2s |
@@ -288,6 +307,37 @@ ENV=development  # 或 production
 ---
 
 ## 🔄 更新日志
+
+### v0.4.0 (2026-02-20) - 企业级安全增强版 🔒🔒
+
+**安全修复 (P0):**
+- 🔴 修复 `code_execute` 绕过沙箱漏洞，强制使用 CodeSandbox
+- 🔴 修复会话隔离失效，`session_id` 改为显式必填参数
+- 🔴 修复调度器并发重入漏洞，增加任务级 asyncio.Lock
+- 🔴 限制执行超时 1-60 秒，超时后强制清理 Docker 容器
+
+**安全增强 (P1):**
+- 🟠 默认 API_KEY 启动阻断校验
+- 🟠 认证改用 `hmac.compare_digest` 防时序攻击
+- 🟠 统一错误处理为业务码 + 通用文案
+- 🟠 技能白名单机制，高危技能禁止对外调用
+- 🟠 请求体大小限制中间件
+
+**工程化 (P2):**
+- 🟢 版本号统一为 `src.__version__`
+- 🟢 移除所有 `sys.path.insert`，使用标准包结构
+- 🟢 依赖分离：requirements.txt / dev-requirements.txt / test-requirements.txt
+- 🟢 新增 `tests/test_attack_cases.py` 攻击用例测试
+
+**架构优化:**
+- 📦 新增 `src/agent/session_store.py` 外置会话存储
+- 📦 Agent 改为无状态设计，支持水平扩展
+
+**测试:**
+- ✅ 测试数量从 197 增加到 210
+- ✅ 新增调度器防重入测试
+- ✅ 新增沙箱执行验证测试
+- ✅ 新增容器清理验证测试
 
 ### v0.3.0 (2026-02-19) - 企业安全版 🔒
 

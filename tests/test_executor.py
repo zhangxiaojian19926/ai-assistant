@@ -4,11 +4,9 @@
 """
 
 import unittest
-import sys
 import asyncio
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
+from unittest.mock import AsyncMock, patch
 
 from src.executor.sandbox import CodeSandbox, ExecutionResult
 
@@ -135,6 +133,25 @@ print('done')
         
         self.assertFalse(result.success)
         self.assertTrue(result.timed_out)
+
+    def test_docker_timeout_triggers_cleanup(self):
+        """Docker 超时后应触发容器清理"""
+        async def run():
+            sandbox = CodeSandbox(timeout=1, use_docker=True)
+
+            fake_process = AsyncMock()
+            fake_process.communicate = AsyncMock(side_effect=asyncio.TimeoutError)
+            fake_process.returncode = 0
+
+            with patch("src.executor.sandbox.asyncio.create_subprocess_exec", new=AsyncMock(return_value=fake_process)), \
+                 patch.object(sandbox, "_cleanup_container", new=AsyncMock()) as cleanup_mock:
+                result = await sandbox._run_in_docker("print(1)", "python")
+                return result, cleanup_mock
+
+        result, cleanup_mock = asyncio.run(run())
+        self.assertFalse(result.success)
+        self.assertTrue(result.timed_out)
+        cleanup_mock.assert_awaited_once()
     
     # ========== 文件执行测试 ==========
     
