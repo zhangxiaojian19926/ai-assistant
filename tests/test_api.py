@@ -103,6 +103,22 @@ class TestHealth:
         assert data["status"] == "healthy"
         assert "version" in data
         assert "components" in data
+        assert "dependencies" in data
+        assert "security" in data
+        assert "metrics" in data["components"]
+
+    async def test_ready(self, client):
+        response = await client.get("/ready")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["ready"] is True
+        assert data["status"] == "ready"
+        assert "components" in data
+
+    async def test_metrics_endpoint_exposed(self, client):
+        response = await client.get("/metrics")
+        assert response.status_code in (200, 503)
+        assert "text/plain" in response.headers.get("content-type", "")
 
 
 class TestChat:
