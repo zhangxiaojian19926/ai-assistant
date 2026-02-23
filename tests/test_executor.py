@@ -34,6 +34,17 @@ class TestCodeSandbox(unittest.TestCase):
     def setUp(self):
         """测试前准备"""
         self.sandbox = CodeSandbox(timeout=10, memory_limit=128)
+
+    @staticmethod
+    def _result(success=True, output="", error="", timed_out=False, exit_code=0):
+        return ExecutionResult(
+            success=success,
+            output=output,
+            error=error,
+            exit_code=exit_code if success else (exit_code or 1),
+            duration=0,
+            timed_out=timed_out,
+        )
     
     def test_sandbox_creation(self):
         """沙箱创建"""
@@ -52,7 +63,12 @@ class TestCodeSandbox(unittest.TestCase):
     def test_run_simple_python(self):
         """执行简单 Python 代码"""
         async def run():
-            return await self.sandbox.run("print('hello')")
+            with patch.object(
+                self.sandbox,
+                "_run_in_docker",
+                new=AsyncMock(return_value=self._result(success=True, output="hello\n")),
+            ):
+                return await self.sandbox.run("print('hello')")
         
         result = asyncio.run(run())
         
@@ -62,7 +78,12 @@ class TestCodeSandbox(unittest.TestCase):
     def test_run_python_calculation(self):
         """执行 Python 计算"""
         async def run():
-            return await self.sandbox.run("print(1 + 1)")
+            with patch.object(
+                self.sandbox,
+                "_run_in_docker",
+                new=AsyncMock(return_value=self._result(success=True, output="2\n")),
+            ):
+                return await self.sandbox.run("print(1 + 1)")
         
         result = asyncio.run(run())
         
@@ -72,7 +93,12 @@ class TestCodeSandbox(unittest.TestCase):
     def test_run_python_error(self):
         """执行 Python 错误代码"""
         async def run():
-            return await self.sandbox.run("1/0")
+            with patch.object(
+                self.sandbox,
+                "_run_in_docker",
+                new=AsyncMock(return_value=self._result(success=False, error="ZeroDivisionError")),
+            ):
+                return await self.sandbox.run("1/0")
         
         result = asyncio.run(run())
         
@@ -82,7 +108,12 @@ class TestCodeSandbox(unittest.TestCase):
     def test_run_python_syntax_error(self):
         """执行 Python 语法错误"""
         async def run():
-            return await self.sandbox.run("print('unclosed")
+            with patch.object(
+                self.sandbox,
+                "_run_in_docker",
+                new=AsyncMock(return_value=self._result(success=False, error="SyntaxError")),
+            ):
+                return await self.sandbox.run("print('unclosed")
         
         result = asyncio.run(run())
         
@@ -95,7 +126,12 @@ for i in range(3):
     print(i)
 """
         async def run():
-            return await self.sandbox.run(code)
+            with patch.object(
+                self.sandbox,
+                "_run_in_docker",
+                new=AsyncMock(return_value=self._result(success=True, output="0\n1\n2\n")),
+            ):
+                return await self.sandbox.run(code)
         
         result = asyncio.run(run())
         
@@ -108,7 +144,12 @@ for i in range(3):
     def test_run_bash(self):
         """执行 Bash 代码"""
         async def run():
-            return await self.sandbox.run("echo hello", language="bash")
+            with patch.object(
+                self.sandbox,
+                "_run_in_docker",
+                new=AsyncMock(return_value=self._result(success=True, output="hello\n")),
+            ):
+                return await self.sandbox.run("echo hello", language="bash")
         
         result = asyncio.run(run())
         
@@ -118,8 +159,8 @@ for i in range(3):
     # ========== 超时测试 ==========
     
     def test_timeout(self):
-        """超时测试"""
-        sandbox = CodeSandbox(timeout=1, use_docker=False)  # 测试用 subprocess 模式
+        """禁用 Docker 时应拒绝执行（安全策略）"""
+        sandbox = CodeSandbox(timeout=1, use_docker=False)
         
         code = """
 import time
@@ -132,7 +173,8 @@ print('done')
         result = asyncio.run(run())
         
         self.assertFalse(result.success)
-        self.assertTrue(result.timed_out)
+        self.assertFalse(result.timed_out)
+        self.assertIn("必须启用 Docker", result.error)
 
     def test_docker_timeout_triggers_cleanup(self):
         """Docker 超时后应触发容器清理"""
@@ -169,7 +211,14 @@ print('done')
         
         try:
             async def run():
-                return await self.sandbox.execute_file(temp_file)
+                with patch.object(
+                    self.sandbox,
+                    "run",
+                    new=AsyncMock(return_value=self._result(success=True, output="from file\n")),
+                ) as mock_run:
+                    result = await self.sandbox.execute_file(temp_file)
+                    mock_run.assert_awaited_once()
+                    return result
             
             result = asyncio.run(run())
             

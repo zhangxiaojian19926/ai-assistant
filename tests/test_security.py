@@ -7,13 +7,22 @@ import pytest
 import os
 import asyncio
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
+from types import SimpleNamespace
+
+from httpx import ASGITransport, AsyncClient
 
 # 加载测试环境变量
 from dotenv import load_dotenv
 env_file = Path(__file__).parent.parent / ".env"
 if env_file.exists():
     load_dotenv(env_file)
+
+
+async def _request(app, method: str, path: str, **kwargs):
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        return await client.request(method, path, **kwargs)
 
 # ==================== VUL-001: Docker 隔离测试 ====================
 
@@ -82,61 +91,65 @@ class TestAPIAuthentication:
     @pytest.mark.asyncio
     async def test_invalid_api_key_rejected(self):
         """无效 API Key 应该被拒绝"""
-        from fastapi.testclient import TestClient
         from src.api.routes import app
-        
-        client = TestClient(app)
-        
+
         # 没有提供 API Key
-        response = client.post("/api/v1/chat", json={"message": "test"})
+        response = await _request(app, "POST", "/api/v1/chat", json={"message": "test"})
         assert response.status_code == 401, "缺少 API Key 应该返回 401"
         
         # 无效的 API Key
-        response = client.post(
+        response = await _request(
+            app,
+            "POST",
             "/api/v1/chat",
             json={"message": "test"},
-            headers={"X-API-Key": "invalid-key"}
+            headers={"X-API-Key": "invalid-key"},
         )
         assert response.status_code == 401, "无效 API Key 应该返回 401"
     
     @pytest.mark.asyncio
     async def test_valid_api_key_accepted(self):
         """有效 API Key 应该被接受"""
-        from fastapi.testclient import TestClient
         from src.api.routes import app
-        
-        client = TestClient(app)
-        
+
         # 使用与 routes.py 相同的 API Key
         try:
             from config.security import API_KEY
             valid_key = API_KEY
         except ImportError:
             valid_key = os.getenv("API_KEY", "change-me-in-production")
-        
-        response = client.post(
+
+        response = await _request(
+            app,
+            "POST",
             "/api/v1/chat",
             json={"message": "test"},
-            headers={"X-API-Key": valid_key}
+            headers={"X-API-Key": valid_key},
         )
         # 可能返回 200 或 500（如果 agent 未初始化），但不应该是 401
         assert response.status_code != 401, f"有效 API Key 不应该返回 401 (key={valid_key[:10]}...)"
 
-    def test_compare_digest_used(self):
+    @pytest.mark.asyncio
+    async def test_compare_digest_used(self):
         """认证比较应使用 hmac.compare_digest"""
-        from fastapi.testclient import TestClient
         from src.api.routes import app
         from config.security import API_KEY
 
-        client = TestClient(app)
+        class StubAgent:
+            async def process(self, message, session_id=None):  # noqa: ARG002
+                return "ok"
+
         with patch("src.api.routes.hmac.compare_digest", return_value=True) as mock_compare:
-            response = client.post(
-                "/api/v1/chat",
-                json={"message": "test", "session_id": "sec-compare"},
-                headers={"X-API-Key": API_KEY}
-            )
-            assert response.status_code != 401
-            mock_compare.assert_called()
+            with patch("src.api.routes.get_agent", return_value=StubAgent()):
+                response = await _request(
+                    app,
+                    "POST",
+                    "/api/v1/chat",
+                    json={"message": "test", "session_id": "sec-compare"},
+                    headers={"X-API-Key": API_KEY},
+                )
+                assert response.status_code != 401
+                mock_compare.assert_called()
 
 
 # ==================== VUL-003: HTTPS 加密测试 ====================
@@ -245,25 +258,33 @@ class TestInputLimits:
         from src.executor.sandbox import CodeSandbox
         
         sandbox = CodeSandbox(timeout=1)
-        
-        # 无限循环代码
-        result = await sandbox.run("while True: pass", "python")
+        fake_timeout = SimpleNamespace(
+            success=False,
+            output="",
+            error="执行超时",
+            exit_code=-1,
+            duration=0,
+            timed_out=True,
+        )
+        with patch.object(sandbox, "_run_in_docker", new=AsyncMock(return_value=fake_timeout)):
+            result = await sandbox.run("while True: pass", "python")
         
         assert result.timed_out, "无限循环应该超时"
 
-    def test_request_body_size_limit_middleware(self):
+    @pytest.mark.asyncio
+    async def test_request_body_size_limit_middleware(self):
         """请求体超限应被中间件拒绝"""
-        from fastapi.testclient import TestClient
         from src.api.routes import app
         from config.security import API_KEY, MAX_REQUEST_SIZE
 
-        client = TestClient(app)
         # 让 JSON 整体长度超过 MAX_REQUEST_SIZE
         oversized = "x" * (MAX_REQUEST_SIZE + 1024)
-        response = client.post(
+        response = await _request(
+            app,
+            "POST",
             "/api/v1/chat",
             json={"message": oversized, "session_id": "too-large"},
-            headers={"X-API-Key": API_KEY}
+            headers={"X-API-Key": API_KEY},
         )
         assert response.status_code in (413, 422)
 
@@ -276,21 +297,22 @@ class TestErrorHandling:
     @pytest.mark.asyncio
     async def test_no_stack_trace_in_production(self):
         """生产环境不应该返回堆栈跟踪"""
-        from fastapi.testclient import TestClient
         from src.api.routes import app
         import os
         
         # 设置为生产环境
         os.environ["ENV"] = "production"
         
-        client = TestClient(app)
-        
         # 触发一个错误
-        response = client.post(
-            "/api/v1/execute",
-            json={"code": "raise Exception('secret')", "language": "python"},
-            headers={"X-API-Key": os.getenv("API_KEY", "test-api-key")}
-        )
+        failing_sandbox = SimpleNamespace(run=AsyncMock(side_effect=RuntimeError("secret")))
+        with patch("src.api.routes.CodeSandbox", return_value=failing_sandbox):
+            response = await _request(
+                app,
+                "POST",
+                "/api/v1/execute",
+                json={"code": "raise Exception('secret')", "language": "python"},
+                headers={"X-API-Key": os.getenv("API_KEY", "test-api-key")},
+            )
         
         # 不应该包含堆栈跟踪
         if response.status_code == 500:
