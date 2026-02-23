@@ -7,11 +7,21 @@ from typing import Dict, List, Optional, Type, Any
 import logging
 import importlib
 import os
+import asyncio
 from pathlib import Path
 
 from .base import BaseSkill, SkillResult
+from src.errors import ErrorCode
 
 logger = logging.getLogger(__name__)
+
+# 动态技能模块白名单：通过环境变量覆盖，默认空（不允许动态加载）
+# 示例：ALLOWED_SKILL_MODULES=weather_skill,finance_skill
+ALLOWED_SKILL_MODULES = {
+    name.strip()
+    for name in os.getenv("ALLOWED_SKILL_MODULES", "").split(",")
+    if name.strip()
+}
 
 
 class SkillRegistry:
@@ -112,9 +122,30 @@ class SkillRegistry:
         
         # 执行
         try:
-            result = await skill.execute(**kwargs)
+            # 显式创建 task，避免 wait_for 被 monkeypatch/异常短路时泄漏未等待协程。
+            task = asyncio.create_task(skill.execute(**kwargs))
+            result = await asyncio.wait_for(task, timeout=30)
             logger.info(f"技能执行成功: {name}")
             return result
+        except asyncio.TimeoutError:
+            # 兜底取消 task（如果已定义且仍在运行）
+            task = locals().get("task")
+            if task is not None and hasattr(task, "cancel") and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except BaseException:
+                    pass
+            logger.error(
+                "技能执行超时: %s, timeout=30s, error_code=%s",
+                name,
+                ErrorCode.SKILL_TIMEOUT.value,
+            )
+            return SkillResult(
+                success=False,
+                error="技能执行超时（30秒）",
+                data={"error_code": ErrorCode.SKILL_TIMEOUT.value},
+            )
         except Exception as e:
             logger.error(f"技能执行失败: {name}, 错误: {e}")
             return SkillResult(
@@ -156,12 +187,20 @@ class SkillRegistry:
             logger.warning(f"技能目录不存在: {directory}")
             return 0
         
+        if not ALLOWED_SKILL_MODULES:
+            logger.warning("动态技能加载已禁用：ALLOWED_SKILL_MODULES 为空")
+            return 0
+        
         for file_path in skill_dir.glob("*.py"):
             if file_path.name.startswith("_"):
                 continue
             
             try:
                 module_name = file_path.stem
+                if module_name not in ALLOWED_SKILL_MODULES:
+                    logger.info(f"跳过非白名单技能模块: {module_name}")
+                    continue
+
                 spec = importlib.util.spec_from_file_location(module_name, file_path)
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)

@@ -5,14 +5,12 @@ FastAPI 路由定义 - 企业安全版
 import hmac
 import logging
 import os
-import re
 import time
 from contextlib import asynccontextmanager
 from typing import Optional, List, Dict, Any
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
-from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 try:
@@ -41,19 +39,31 @@ from src.api.health import (
     collect_dependency_statuses,
     init_health_state,
 )
+from src.api.schemas import (
+    CHAT_REQUEST_MAX_LENGTH,
+    ChatRequest,
+    ChatResponse,
+    ExecuteRequest,
+    ExecuteResponse,
+    HealthResponse,
+    ReadyResponse,
+    SkillCallRequest,
+    SkillCallResponse,
+    SkillInfo,
+    contains_sql_injection_payload,
+)
 from src.api.middleware import TraceIDMiddleware
 from src.api.metrics import metrics_status, setup_metrics
 from src.errors import AppException
 from src.executor.sandbox import CodeSandbox
 from src.mcp.protocol import MCPProtocol
+from src.observability.logging import configure_logging
 from src.skills.registry import SkillRegistry
 from config.security import (
     API_KEY,
     API_KEY_HEADER,
     ENABLE_AUTH,
     PUBLIC_ROUTES,
-    MAX_CODE_LENGTH,
-    MAX_MESSAGE_LENGTH,
     FORCE_HTTPS,
     HIDE_ERROR_DETAILS,
     SECURITY_HEADERS,
@@ -63,20 +73,14 @@ from config.security import (
 )
 
 # 配置日志
+configure_logging()
 logger = logging.getLogger(__name__)
 validate_security_startup()
-CHAT_REQUEST_MAX_LENGTH = min(MAX_MESSAGE_LENGTH, 10000)
 RATE_LIMIT_DEFAULTS: Dict[str, Dict[str, str]] = {
     "/api/v1/chat": {"X-RateLimit-Limit": "10/minute", "X-RateLimit-Remaining": "9"},
     "/api/v1/execute": {"X-RateLimit-Limit": "20/minute", "X-RateLimit-Remaining": "19"},
     "/api/v1/skills/call": {"X-RateLimit-Limit": "30/minute", "X-RateLimit-Remaining": "29"},
 }
-SQLI_PATTERNS = (
-    re.compile(r"(?i)(?:'|%27)\s*or\s+1\s*=\s*1"),
-    re.compile(r"(?i)\bunion\b\s+\bselect\b"),
-    re.compile(r"(?i)--\s*$"),
-    re.compile(r"(?i);\s*drop\s+table\b"),
-)
 
 DEFAULT_SKILL_WHITELIST = {"code_execute", "code_generate", "qa", "web_search"}
 SKILL_WHITELIST = {
@@ -173,11 +177,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
 
 def _contains_sql_injection_payload(text: str) -> bool:
-    """检测常见 SQL 注入载荷（保守规则，避免误伤正常文本）。"""
-    if not text:
-        return False
-    normalized = text.strip()
-    return any(pattern.search(normalized) for pattern in SQLI_PATTERNS)
+    """兼容导出：转发到 schemas.contains_sql_injection_payload。"""
+    return contains_sql_injection_payload(text)
 
 
 def _build_rate_limit_headers(path: str, override: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
@@ -212,6 +213,32 @@ def _check_rate_limit_compat(request: Request) -> Optional[JSONResponse]:
 def _apply_rate_limit_headers(response: Response, path: str, override: Optional[Dict[str, Any]] = None) -> None:
     for header, value in _build_rate_limit_headers(path, override).items():
         response.headers.setdefault(header, value)
+
+
+def _log_api_error(
+    level: str,
+    request: Request,
+    *,
+    message: str,
+    error_code: str,
+    status_code: int,
+    exc: Optional[BaseException] = None,
+) -> None:
+    extra = {
+        "trace_id": getattr(request.state, "trace_id", None),
+        "path": request.url.path,
+        "method": request.method,
+        "status_code": status_code,
+        "error_code": error_code,
+    }
+    if level == "exception":
+        logger.exception(message, exc_info=exc, extra=extra)
+    elif level == "error":
+        logger.error(message, extra=extra)
+    elif level == "warning":
+        logger.warning(message, extra=extra)
+    else:
+        logger.info(message, extra=extra)
 
 
 app.add_middleware(SecurityMiddleware)
@@ -250,107 +277,6 @@ def get_mcp() -> MCPProtocol:
         _mcp_cache = MCPProtocol()
         logger.debug("MCPProtocol 初始化完成")
     return _mcp_cache
-
-
-# ==================== 请求/响应模型 ====================
-
-
-class ChatRequest(BaseModel):
-    """对话请求"""
-
-    message: str = Field(..., max_length=CHAT_REQUEST_MAX_LENGTH)
-    session_id: str = Field(..., min_length=1)
-
-    @field_validator("message")
-    @classmethod
-    def validate_message(cls, v):
-        if len(v) > CHAT_REQUEST_MAX_LENGTH:
-            raise ValueError(f"消息长度不能超过 {CHAT_REQUEST_MAX_LENGTH} 字符")
-        if _contains_sql_injection_payload(v):
-            raise ValueError("检测到疑似 SQL 注入载荷")
-        return v
-
-
-class ChatResponse(BaseModel):
-    """对话响应"""
-
-    response: str
-    session_id: str
-    intent: Optional[str] = None
-
-
-class ExecuteRequest(BaseModel):
-    """代码执行请求"""
-
-    code: str = Field(..., max_length=MAX_CODE_LENGTH)
-    language: str = "python"
-    timeout: int = Field(default=30, ge=1, le=60)
-
-    @field_validator("code")
-    @classmethod
-    def validate_code(cls, v):
-        if len(v) > MAX_CODE_LENGTH:
-            raise ValueError(f"代码长度不能超过 {MAX_CODE_LENGTH} 字符")
-        return v
-
-
-class ExecuteResponse(BaseModel):
-    """代码执行响应"""
-
-    success: bool
-    output: Optional[str] = None
-    error: Optional[str] = None
-    execution_time: float
-    code: str = "OK"
-    message: str = "ok"
-
-
-class SkillCallRequest(BaseModel):
-    """技能调用请求"""
-
-    name: str
-    arguments: Dict[str, Any] = {}
-
-
-class SkillCallResponse(BaseModel):
-    """技能调用响应"""
-
-    success: bool
-    result: Optional[Any] = None
-    error: Optional[str] = None
-    code: str = "OK"
-    message: str = "ok"
-
-
-class SkillInfo(BaseModel):
-    """技能信息"""
-
-    name: str
-    description: str
-    parameters: Dict[str, Any]
-
-
-class HealthResponse(BaseModel):
-    """健康检查响应"""
-
-    status: str
-    version: str
-    components: Dict[str, Any]
-    dependencies: Dict[str, Any] = {}
-    security: Optional[Dict[str, Any]] = None
-    uptime_seconds: Optional[float] = None
-    timestamp: Optional[int] = None
-
-
-class ReadyResponse(BaseModel):
-    """就绪检查响应"""
-
-    status: str
-    ready: bool
-    version: str
-    components: Dict[str, Any]
-    dependencies: Dict[str, Any]
-    timestamp: int
 
 
 # ==================== API 路由 ====================
@@ -464,8 +390,17 @@ async def chat(request: Request, payload: ChatRequest, response: Response):
     except ValueError as exc:
         logger.warning("chat validation failed: %s", exc)
         raise AppException(status_code=400, code="INVALID_INPUT", message=str(exc)) from exc
+    except AppException:
+        raise
     except Exception as exc:
-        logger.exception("chat failed")
+        _log_api_error(
+            "exception",
+            request,
+            message="chat failed",
+            error_code="CHAT_FAILED",
+            status_code=500,
+            exc=exc,
+        )
         raise AppException(status_code=500, code="CHAT_FAILED", message="请求处理失败") from exc
 
 
@@ -492,8 +427,17 @@ async def execute(request: Request, payload: ExecuteRequest, response: Response)
             code="OK" if result.success else "EXECUTION_FAILED",
             message="ok" if result.success else "代码执行失败",
         )
+    except AppException:
+        raise
     except Exception as exc:
-        logger.exception("execute failed")
+        _log_api_error(
+            "exception",
+            request,
+            message="execute failed",
+            error_code="EXECUTION_FAILED",
+            status_code=500,
+            exc=exc,
+        )
         return ExecuteResponse(
             success=False,
             error="代码执行失败",
@@ -545,8 +489,17 @@ async def call_skill(request: Request, payload: SkillCallRequest, response: Resp
             code="OK" if result.success else "SKILL_EXECUTION_FAILED",
             message="ok" if result.success else "技能执行失败",
         )
+    except AppException:
+        raise
     except Exception as exc:
-        logger.exception("skill call failed")
+        _log_api_error(
+            "exception",
+            request,
+            message="skill call failed",
+            error_code="SKILL_EXECUTION_FAILED",
+            status_code=500,
+            exc=exc,
+        )
         _apply_rate_limit_headers(response, request.url.path)
         return SkillCallResponse(
             success=False,
@@ -606,7 +559,13 @@ app.router.lifespan_context = lifespan
 
 @app.exception_handler(AppException)
 async def app_error_handler(request: Request, exc: AppException):
-    logger.warning("app error: code=%s message=%s", exc.code, exc.message)
+    _log_api_error(
+        "warning",
+        request,
+        message=f"app error: code={exc.code} message={exc.message}",
+        error_code=exc.code,
+        status_code=exc.status_code,
+    )
     trace_id = getattr(request.state, "trace_id", None)
     return JSONResponse(
         status_code=exc.status_code,
@@ -616,7 +575,14 @@ async def app_error_handler(request: Request, exc: AppException):
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error("Unhandled exception", exc_info=True)
+    _log_api_error(
+        "exception",
+        request,
+        message="Unhandled exception",
+        error_code="INTERNAL_ERROR",
+        status_code=500,
+        exc=exc,
+    )
     message = "服务器内部错误" if HIDE_ERROR_DETAILS else "请求处理失败"
     trace_id = getattr(request.state, "trace_id", None)
     app_exc = AppException(status_code=500, code="INTERNAL_ERROR", message=message)
