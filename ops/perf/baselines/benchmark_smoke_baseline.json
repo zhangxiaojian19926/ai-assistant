@@ -1,0 +1,11 @@
+{
+  "generated_at": 0,
+  "duration_s": 0.0,
+  "results": [
+    {"name": "memory.get_context", "mean_ms": 5.0},
+    {"name": "memory.search_long_term", "mean_ms": 5.0},
+    {"name": "skills.registry.list", "mean_ms": 2.0},
+    {"name": "skills.registry.get_stats", "mean_ms": 2.0},
+    {"name": "mcp.list_all", "mean_ms": 5.0}
+  ]
+}

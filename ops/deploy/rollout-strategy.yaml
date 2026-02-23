@@ -1,0 +1,19 @@
+strategy: canary
+canary:
+  steps:
+    - traffic_percent: 5
+      duration_minutes: 5
+    - traffic_percent: 25
+      duration_minutes: 10
+    - traffic_percent: 50
+      duration_minutes: 10
+    - traffic_percent: 100
+      duration_minutes: 0
+blue_green:
+  health_check_path: /ready
+  switch_criteria:
+    max_error_rate: 0.02
+    max_p95_ms: 500
+thresholds:
+  max_error_rate: 0.05
+  max_p95_ms: 800

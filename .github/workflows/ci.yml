@@ -219,13 +219,25 @@ jobs:
         API_KEY: ci-test-key-123
       run: |
         mkdir -p artifacts
-        python scripts/benchmark.py --iterations 200 --json-output artifacts/benchmark.json
+        python scripts/benchmark.py \
+          --iterations 200 \
+          --json-output artifacts/benchmark.json \
+          --baseline-json ops/perf/baselines/benchmark_smoke_baseline.json \
+          --max-regression-pct 400
 
     - name: Run stress smoke (in-process /health)
       env:
         API_KEY: ci-test-key-123
       run: |
-        python scripts/stress_test.py --mode inprocess --path /health --requests 50 --concurrency 10 --json-output artifacts/stress.json
+        python scripts/stress_test.py \
+          --mode inprocess \
+          --path /health \
+          --requests 50 \
+          --concurrency 10 \
+          --json-output artifacts/stress.json \
+          --min-success-rate 99 \
+          --min-throughput-rps 20 \
+          --max-p95-ms 1000
 
     - name: Upload performance artifacts
       uses: actions/upload-artifact@v4

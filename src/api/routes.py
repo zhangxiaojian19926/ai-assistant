@@ -33,6 +33,7 @@ else:
 from src import __version__ as APP_VERSION
 from src.agent.core import Agent
 from src.agent.session_store import SessionStore
+from src.api.audit import audit_status, record_audit_event, setup_audit
 from src.api.health import (
     build_health_report,
     build_readiness_report,
@@ -54,10 +55,15 @@ from src.api.schemas import (
 )
 from src.api.middleware import TraceIDMiddleware
 from src.api.metrics import metrics_status, setup_metrics
+from src.api.oidc import oidc_status, setup_oidc, validate_bearer_token
+from src.api.rbac import RBACMiddleware, rbac_status
+from src.api.tracing import setup_tracing, tracing_status
 from src.errors import AppException
 from src.executor.sandbox import CodeSandbox
 from src.mcp.protocol import MCPProtocol
 from src.observability.logging import configure_logging
+from src.deploy.rollout import rollout_status, setup_rollout_strategy
+from src.security.secrets import secrets_status, setup_secret_provider
 from src.skills.registry import SkillRegistry
 from config.security import (
     API_KEY,
@@ -97,6 +103,11 @@ app = FastAPI(
 )
 init_health_state(app)
 setup_metrics(app)
+setup_tracing(app)
+setup_oidc(app)
+setup_audit(app)
+setup_secret_provider(app)
+setup_rollout_strategy(app)
 
 
 class _NoopLimiter:
@@ -159,15 +170,49 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         if ENABLE_AUTH:
+            authz = request.headers.get("Authorization", "")
+            if getattr(request.app.state, "oidc_enabled", False) and authz.startswith("Bearer "):
+                token = authz.split(" ", 1)[1].strip()
+                try:
+                    claims = validate_bearer_token(request.app, token)
+                except Exception:
+                    record_audit_event(
+                        request.app,
+                        action="auth.oidc",
+                        result="denied",
+                        trace_id=getattr(request.state, "trace_id", None),
+                        details={"path": request.url.path, "reason": "invalid_token"},
+                    )
+                    return JSONResponse(
+                        status_code=401,
+                        content={"code": "OIDC_INVALID_TOKEN", "message": "未授权访问"},
+                    )
+                request.state.auth_principal = claims
+                return await call_next(request)
+
             api_key = request.headers.get(API_KEY_HEADER)
 
             if not api_key:
+                record_audit_event(
+                    request.app,
+                    action="auth.api_key",
+                    result="denied",
+                    trace_id=getattr(request.state, "trace_id", None),
+                    details={"path": request.url.path, "reason": "missing"},
+                )
                 return JSONResponse(
                     status_code=401,
                     content={"code": "AUTH_MISSING", "message": "未授权访问"},
                 )
 
             if not hmac.compare_digest(api_key, API_KEY):
+                record_audit_event(
+                    request.app,
+                    action="auth.api_key",
+                    result="denied",
+                    trace_id=getattr(request.state, "trace_id", None),
+                    details={"path": request.url.path, "reason": "invalid"},
+                )
                 return JSONResponse(
                     status_code=401,
                     content={"code": "AUTH_INVALID", "message": "未授权访问"},
@@ -244,6 +289,7 @@ def _log_api_error(
 app.add_middleware(SecurityMiddleware)
 app.add_middleware(RequestSizeLimitMiddleware)
 app.add_middleware(AuthMiddleware)
+app.add_middleware(RBACMiddleware, api_key_header=API_KEY_HEADER)
 app.add_middleware(TraceIDMiddleware)
 
 if FORCE_HTTPS:
@@ -311,6 +357,12 @@ async def health():
             "status": "healthy" if (Limiter and get_remote_address) else "degraded",
             "required": False,
         },
+        "rbac": {**rbac_status(app), "required": False},
+        "oidc": {**oidc_status(app), "required": False},
+        "audit": {**audit_status(app), "required": False},
+        "secrets": {**secrets_status(app), "required": False},
+        "rollout": {**rollout_status(app), "required": False},
+        "tracing": {**tracing_status(app), "required": False},
         "metrics": {**metrics_status(app), "required": False},
     }
     return HealthResponse(
@@ -418,6 +470,14 @@ async def execute(request: Request, payload: ExecuteRequest, response: Response)
         sandbox = CodeSandbox(timeout=payload.timeout, use_docker=True)
         result = await sandbox.run(payload.code, language=payload.language)
         _apply_rate_limit_headers(response, request.url.path)
+        record_audit_event(
+            request.app,
+            action="code.execute",
+            result="success" if result.success else "failed",
+            principal=getattr(request.state, "auth_principal", None),
+            trace_id=getattr(request.state, "trace_id", None),
+            details={"language": payload.language},
+        )
 
         return ExecuteResponse(
             success=result.success,
@@ -506,6 +566,16 @@ async def call_skill(request: Request, payload: SkillCallRequest, response: Resp
             code="SKILL_EXECUTION_FAILED",
             message="技能执行失败",
             error="技能执行失败",
+        )
+    finally:
+        # 合规留痕：记录技能调用（成功/失败细节由上层 result/error 体现）
+        record_audit_event(
+            request.app,
+            action="skill.call",
+            result="attempted",
+            principal=getattr(request.state, "auth_principal", None),
+            trace_id=getattr(request.state, "trace_id", None),
+            details={"skill": payload.name},
         )
 
 

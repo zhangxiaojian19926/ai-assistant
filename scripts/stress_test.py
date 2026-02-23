@@ -28,6 +28,9 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--payload", default="", help="Inline JSON payload for POST.")
     parser.add_argument("--payload-file", default="", help="Path to JSON payload file for POST.")
     parser.add_argument("--json-output", default="", help="Write JSON summary to this path.")
+    parser.add_argument("--min-success-rate", type=float, default=-1.0, help="Fail if success rate is lower.")
+    parser.add_argument("--min-throughput-rps", type=float, default=-1.0, help="Fail if throughput is lower.")
+    parser.add_argument("--max-p95-ms", type=float, default=-1.0, help="Fail if p95 latency exceeds this.")
     return parser.parse_args()
 
 
@@ -171,6 +174,33 @@ def _print_summary(summary: Dict[str, Any]) -> None:
         print(f"Errors      : {summary['errors']}")
 
 
+def evaluate_thresholds(
+    summary: Dict[str, Any],
+    *,
+    min_success_rate: float = -1.0,
+    min_throughput_rps: float = -1.0,
+    max_p95_ms: float = -1.0,
+) -> Dict[str, Any]:
+    failures: List[str] = []
+    details: Dict[str, Dict[str, float]] = {}
+
+    success_rate = float(summary.get("success_rate", 0.0))
+    throughput = float(summary.get("throughput_rps", 0.0))
+    p95 = float(summary.get("latency_ms", {}).get("p95", 0.0))
+
+    if min_success_rate >= 0 and success_rate < min_success_rate:
+        failures.append("success_rate")
+        details["success_rate"] = {"actual": success_rate, "min": min_success_rate}
+    if min_throughput_rps >= 0 and throughput < min_throughput_rps:
+        failures.append("throughput_rps")
+        details["throughput_rps"] = {"actual": throughput, "min": min_throughput_rps}
+    if max_p95_ms >= 0 and p95 > max_p95_ms:
+        failures.append("p95_latency")
+        details["p95_latency"] = {"actual": p95, "max": max_p95_ms}
+
+    return {"ok": not failures, "failures": failures, "details": details}
+
+
 def main() -> int:
     args = _parse_args()
     if args.requests <= 0:
@@ -180,12 +210,23 @@ def main() -> int:
 
     summary = asyncio.run(_run_stress(args))
     _print_summary(summary)
+    threshold_report = evaluate_thresholds(
+        summary,
+        min_success_rate=args.min_success_rate,
+        min_throughput_rps=args.min_throughput_rps,
+        max_p95_ms=args.max_p95_ms,
+    )
+    summary["threshold_check"] = threshold_report
 
     if args.json_output:
         output_path = Path(args.json_output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"JSON report written to: {output_path}")
+
+    if not threshold_report["ok"]:
+        print(f"FAIL: threshold violations: {', '.join(threshold_report['failures'])}")
+        return 2
 
     return 0
 
