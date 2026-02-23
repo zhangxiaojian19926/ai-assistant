@@ -7,12 +7,45 @@
 
 ## [Unreleased]
 
-### 计划中
-- Web UI 界面
-- 更多编程语言支持
-- WebSocket 实时通信
-- 数据库持久化
-- 用户管理系统
+### 新增 ✨
+
+#### 第一阶段（基础加固）
+- **mypy CI** - 新增 `typecheck` job，执行 `mypy src`
+- **结构化日志** - JSON 日志 formatter 与 API 异常路径标准字段
+- **API Schema 拆分** - 请求/响应模型迁移至 `src/api/schemas.py`
+- **异常处理清理** - `AppException` 透传与超时协程 warning 修复
+
+#### 第二阶段（能力提升）
+- **RBAC 权限体系** - `Role/Permission` 模型与授权中间件（`readonly/operator/admin`）
+- **OpenTelemetry 接线** - FastAPI tracing（可选依赖，缺失自动降级）
+- **Grafana 配置** - dashboard 与 provisioning 模板（Prometheus 数据源）
+- **性能门禁** - benchmark baseline 回归比较与 stress SLA 阈值判定
+
+#### 第三阶段（企业合规）
+- **OAuth2/OIDC 基线** - Bearer Token 认证入口与注入式 token validator
+- **审计日志** - JSONL 审计日志、敏感字段脱敏（`api_key`/`authorization` 等）
+- **密钥管理抽象** - `EnvSecretProvider` 与 `VaultKMSSecretProvider` 占位实现
+- **蓝绿/金丝雀发布策略** - YAML 配置与门禁评估逻辑
+
+#### API / 可观测性增强
+- **`/health` 扩展** - 增加 `rbac/oidc/audit/secrets/rollout/tracing/metrics` 组件状态
+- **`/ready` 就绪检查** - readiness probe
+- **`/metrics`** - Prometheus 指标端点（依赖缺失返回 503 占位）
+- **认证增强** - `AuthMiddleware` 支持 `Authorization: Bearer <token>`
+
+#### 测试与质量
+- **TDD 新增测试** - 三阶段新增 26 个阶段性 TDD 测试用例（全部通过）
+- **全量测试** - `333 passed`
+- **覆盖率** - `82%`
+
+### 变更 ⚠️
+- 认证模型从“仅 API Key”扩展为“API Key + 可选 OIDC Bearer”
+- RBAC 中间件加入 API 路径授权判断（未配置角色映射时默认放行以保持兼容）
+
+### 文档 📚
+- 更新 `README.md`（阶段成果、安装配置、API 端点、企业级特性）
+- 更新 `docs/API.md`（API Key + OIDC、RBAC 模型、系统端点增强）
+- 新增/更新路线图与企业级说明文档（`docs/ROADMAP.md`）
 
 ## [0.3.0] - 2026-02-19
 

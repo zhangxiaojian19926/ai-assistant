@@ -2,208 +2,287 @@
 
 ## 概述
 
-AI Assistant 提供基于 FastAPI 的 REST API 接口。
+AI Assistant 提供基于 FastAPI 的 REST API，包含安全认证、限流、RBAC、健康检查、Prometheus 指标和可选 OIDC Bearer Token 认证。
 
-## 快速开始
+基础信息：
+
+- Base URL：`http://localhost:8000`
+- OpenAPI：`/docs`
+- ReDoc：`/redoc`
+
+## 认证方式（API Key + OIDC）
+
+### 1. API Key（默认）
+
+受保护接口默认需要 `X-API-Key`：
 
 ```bash
-# 启动服务
-cd ai-assistant
-source venv/bin/activate
-uvicorn src.api:app --reload --host 0.0.0.0 --port 8000
-
-# 访问文档
-open http://localhost:8000/docs
+curl -H "X-API-Key: $API_KEY" http://localhost:8000/api/v1/mcp/tools
 ```
 
-## 端点
+认证失败响应：
 
-### 根路径
+- `401 AUTH_MISSING`：缺少 `X-API-Key`
+- `401 AUTH_INVALID`：API Key 无效
 
+### 2. OIDC Bearer Token（可选）
+
+当 OIDC 启用且服务配置了 token validator 时，支持 Bearer Token：
+
+```bash
+curl -H "Authorization: Bearer <access_token>" \
+  http://localhost:8000/api/v1/mcp/tools
 ```
-GET /
-```
 
-返回 API 基本信息。
+认证失败响应：
 
-**响应示例：**
+- `401 OIDC_INVALID_TOKEN`：Bearer token 校验失败
+
+说明：当前实现为“基线集成”，通过 `app.state.oidc_validator` 注入 token 校验器，便于后续接入真实 JWKS/JWT 校验。
+
+## 权限模型（RBAC）
+
+当前权限模型定义在 `src/api/rbac.py`，按接口路径映射权限。
+
+### 角色
+
+- `readonly`
+- `operator`
+- `admin`
+
+### 权限
+
+- `api:read`
+- `mcp:read`
+- `code:execute`
+- `skill:call`
+- `system:warmup`
+
+### 角色权限矩阵
+
+| 角色 | API Read | MCP Read | Code Execute | Skill Call | Warmup |
+|---|---:|---:|---:|---:|---:|
+| `readonly` | ✅ | ✅ | ❌ | ❌ | ❌ |
+| `operator` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `admin` | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+### 授权行为
+
+- 未配置 `app.state.api_key_roles` 时，为兼容旧部署，RBAC 中间件默认放行
+- 配置映射后，不满足权限时返回：`403 FORBIDDEN`
+
+## 系统端点
+
+### `GET /`
+
+返回服务基本信息。
+
+示例响应：
+
 ```json
 {
   "name": "AI Assistant",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "docs": "/docs"
 }
 ```
 
-### 健康检查
+### `GET /health`
 
-```
-GET /health
-```
+返回详细健康状态，适合运维诊断。包含：
 
-检查服务健康状态。
+- `components`
+- `dependencies`
+- `security`
+- `timestamp`
+- `uptime_seconds`
 
-**响应示例：**
+示例响应（节选）：
+
 ```json
 {
   "status": "healthy",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "components": {
-    "agent": true,
-    "skills": true,
-    "mcp": true
+    "agent": {"ok": true, "status": "healthy", "required": true},
+    "rbac": {"ok": false, "status": "degraded", "enabled": false, "required": false},
+    "oidc": {"ok": false, "status": "disabled", "enabled": false, "required": false},
+    "metrics": {"ok": false, "status": "degraded", "required": false},
+    "tracing": {"ok": false, "status": "degraded", "required": false},
+    "audit": {"ok": true, "status": "healthy", "required": false},
+    "secrets": {"ok": true, "status": "healthy", "required": false},
+    "rollout": {"ok": true, "status": "healthy", "required": false}
+  },
+  "dependencies": {
+    "database": {"ok": false, "status": "not_configured"},
+    "cache": {"ok": false, "status": "not_configured"}
+  },
+  "security": {
+    "auth_enabled": true
   }
 }
 ```
 
-### 对话接口
+### `GET /ready`
 
-```
-POST /api/v1/chat
-```
+返回就绪检查结果，适合 Kubernetes readiness probe。
 
-与 AI 助手对话。
+- 成功：`200` 且 `{"ready": true, "status": "ready"}`
+- 失败：`503`
 
-**请求体：**
+### `GET /security`
+
+返回安全配置摘要（认证、HTTPS、安全头等状态）。
+
+### `GET /metrics`
+
+Prometheus metrics 端点。
+
+- 依赖已安装：返回 Prometheus 文本格式指标
+- 依赖缺失：返回 `503` 占位文本（便于排障）
+
+### `POST /api/v1/warmup`
+
+预热核心模块（Agent / SkillRegistry / MCP）。
+
+## 业务端点
+
+### `POST /api/v1/chat`
+
+对话接口。
+
+请求体：
+
 ```json
 {
-  "message": "你好",
-  "session_id": "optional-session-id"
+  "message": "帮我写一个 Python 函数",
+  "session_id": "session-001"
 }
 ```
 
-**响应示例：**
+响应体（示例）：
+
 ```json
 {
-  "response": "你好！我是 AI 助手，有什么可以帮助你的？",
-  "session_id": "session_202602180001_1234",
+  "response": "...",
+  "session_id": "session-001",
   "intent": null
 }
 ```
 
-### 代码执行
+说明：
 
-```
-POST /api/v1/execute
-```
+- 受限流保护（默认 `10/minute`）
+- 响应可能带 `X-RateLimit-*` 头（取决于 slowapi 配置）
 
-在沙箱中执行代码。
+### `POST /api/v1/execute`
 
-**请求体：**
+在 Docker 沙箱中执行代码。
+
+请求体：
+
 ```json
 {
-  "code": "print('Hello, World!')",
+  "code": "print(sum(range(10)))",
   "language": "python",
   "timeout": 30
 }
 ```
 
-**响应示例：**
+响应体（示例）：
+
 ```json
 {
   "success": true,
-  "output": "Hello, World!\n",
+  "output": "45\n",
   "error": null,
-  "execution_time": 0.123
+  "execution_time": 0.12,
+  "code": "OK",
+  "message": "ok"
 }
 ```
 
-### 技能列表
+说明：
 
-```
-GET /api/v1/skills
-```
+- 受 RBAC 权限 `code:execute` 控制
+- 审计日志会记录 `code.execute` 事件
 
-获取所有可用技能。
+### `GET /api/v1/skills`
 
-**响应示例：**
-```json
-[
-  {
-    "name": "code_execute",
-    "description": "执行 Python 代码",
-    "parameters": {...}
-  }
-]
-```
+获取技能列表。
 
-### 调用技能
+### `POST /api/v1/skills/call`
 
-```
-POST /api/v1/skills/call
-```
+调用技能。
 
-调用指定技能。
+请求体：
 
-**请求体：**
 ```json
 {
-  "name": "code_execute",
+  "name": "qa",
   "arguments": {
-    "code": "print(1 + 1)"
+    "question": "什么是 RAG？"
   }
 }
 ```
 
-**响应示例：**
-```json
-{
-  "success": true,
-  "result": {
-    "output": "2\n"
-  },
-  "error": null
-}
-```
+说明：
+
+- 先经过技能白名单校验
+- 受 RBAC 权限 `skill:call` 控制
+- 审计日志会记录 `skill.call` 事件
 
 ### MCP 接口
 
-```
-GET /api/v1/mcp/tools      # 获取工具列表
-GET /api/v1/mcp/resources  # 获取资源列表
-GET /api/v1/mcp/prompts    # 获取模板列表
-```
+- `GET /api/v1/mcp/tools`
+- `GET /api/v1/mcp/resources`
+- `GET /api/v1/mcp/prompts`
+
+说明：受 RBAC 权限 `mcp:read` 控制。
 
 ## 错误处理
 
-所有接口在出错时返回适当的 HTTP 状态码：
+统一错误响应格式（示例）：
 
-- `400` - 请求参数错误
-- `404` - 资源不存在
-- `500` - 服务器内部错误
+```json
+{
+  "code": "INVALID_INPUT",
+  "message": "参数错误",
+  "trace_id": "abc123..."
+}
+```
+
+常见状态码：
+
+- `400` 参数错误
+- `401` 未认证（API Key 或 OIDC token 问题）
+- `403` 已认证但无权限（RBAC）
+- `413` 请求体过大
+- `429` 限流
+- `500` 服务器内部错误
 
 ## 示例
 
-### cURL
+### API Key 调用 chat
 
 ```bash
-# 对话
 curl -X POST http://localhost:8000/api/v1/chat \
+  -H "X-API-Key: $API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"message": "你好"}'
-
-# 执行代码
-curl -X POST http://localhost:8000/api/v1/execute \
-  -H "Content-Type: application/json" \
-  -d '{"code": "print(1 + 1)"}'
+  -d '{"message": "你好", "session_id": "demo-1"}'
 ```
 
-### Python
+### OIDC Bearer 调用 MCP
 
-```python
-import requests
+```bash
+curl http://localhost:8000/api/v1/mcp/tools \
+  -H "Authorization: Bearer <access_token>"
+```
 
-# 对话
-response = requests.post(
-    "http://localhost:8000/api/v1/chat",
-    json={"message": "你好"}
-)
-print(response.json())
+### 查询健康与指标
 
-# 执行代码
-response = requests.post(
-    "http://localhost:8000/api/v1/execute",
-    json={"code": "print(1 + 1)"}
-)
-print(response.json())
+```bash
+curl http://localhost:8000/health
+curl http://localhost:8000/ready
+curl http://localhost:8000/metrics
 ```
