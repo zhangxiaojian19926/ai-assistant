@@ -6,6 +6,9 @@ from typing import Optional, Dict, Any, List
 from dataclasses import dataclass
 import logging
 import os
+import asyncio
+
+from src.errors import ErrorCode
 
 logger = logging.getLogger(__name__)
 
@@ -232,7 +235,8 @@ class CodeGenerator:
         import aiohttp
         
         try:
-            async with aiohttp.ClientSession() as session:
+            timeout = aiohttp.ClientTimeout(total=30)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
                     f"{self.api_base}/chat/completions",
                     headers={
@@ -250,6 +254,12 @@ class CodeGenerator:
                 ) as response:
                     result = await response.json()
                     return result["choices"][0]["message"]["content"]
+        except asyncio.TimeoutError as e:
+            logger.warning(
+                "AI 调用超时: timeout=30s, error_code=%s",
+                ErrorCode.AI_API_TIMEOUT.value,
+            )
+            raise TimeoutError("AI API 调用超时（30秒）") from e
         
         except Exception as e:
             logger.error(f"AI 调用失败: {e}")

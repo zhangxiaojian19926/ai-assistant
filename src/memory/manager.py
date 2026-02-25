@@ -48,7 +48,8 @@ class LRUCache:
             self.cache.clear()
     
     def size(self) -> int:
-        return len(self.cache)
+        with self.lock:
+            return len(self.cache)
 
 
 class MemoryManager:
@@ -87,6 +88,7 @@ class MemoryManager:
             "long_term_count": 0,
             "working_memory_count": 0
         }
+        self._lock = threading.RLock()
         
         logger.info("记忆管理器初始化完成（优化版）")
     
@@ -94,38 +96,43 @@ class MemoryManager:
     
     def add_to_short_term(self, session_id: str, message: Dict):
         """添加到短期记忆"""
-        if session_id not in self._short_term:
-            self._short_term[session_id] = []
-            self._stats["short_term_sessions"] += 1
-        
-        self._short_term[session_id].append(message)
-        self._stats["short_term_total"] += 1
-        
-        # 限制每个会话的消息数
-        if len(self._short_term[session_id]) > self._short_term_max:
-            # 只保留最近的消息
-            self._short_term[session_id] = self._short_term[session_id][-self._short_term_max:]
+        with self._lock:
+            if session_id not in self._short_term:
+                self._short_term[session_id] = []
+                self._stats["short_term_sessions"] += 1
+            
+            self._short_term[session_id].append(message)
+            self._stats["short_term_total"] += 1
+            
+            # 限制每个会话的消息数
+            if len(self._short_term[session_id]) > self._short_term_max:
+                # 只保留最近的消息
+                self._short_term[session_id] = self._short_term[session_id][-self._short_term_max:]
     
     def add_batch_to_short_term(self, session_id: str, messages: List[Dict]):
         """批量添加到短期记忆（优化）"""
-        if session_id not in self._short_term:
-            self._short_term[session_id] = []
-            self._stats["short_term_sessions"] += 1
-        
-        self._short_term[session_id].extend(messages)
-        self._stats["short_term_total"] += len(messages)
-        
-        # 限制大小
-        if len(self._short_term[session_id]) > self._short_term_max:
-            self._short_term[session_id] = self._short_term[session_id][-self._short_term_max:]
+        with self._lock:
+            if session_id not in self._short_term:
+                self._short_term[session_id] = []
+                self._stats["short_term_sessions"] += 1
+            
+            self._short_term[session_id].extend(messages)
+            self._stats["short_term_total"] += len(messages)
+            
+            # 限制大小
+            if len(self._short_term[session_id]) > self._short_term_max:
+                self._short_term[session_id] = self._short_term[session_id][-self._short_term_max:]
     
     def get_short_term(self, session_id: str) -> List[Dict]:
         """获取短期记忆"""
-        return self._short_term.get(session_id, [])
+        with self._lock:
+            # 返回副本，避免调用方在锁外修改内部状态
+            return list(self._short_term.get(session_id, []))
     
     def get_context(self, session_id: str, max_messages: int = 50, query: str = None) -> str:
         """获取上下文（优化）"""
-        messages = self.get_short_term(session_id)[-max_messages:]
+        with self._lock:
+            messages = list(self._short_term.get(session_id, []))[-max_messages:]
         
         parts = ["对话历史:"]
         
@@ -145,11 +152,12 @@ class MemoryManager:
     
     def clear_short_term(self, session_id: str):
         """清空短期记忆"""
-        if session_id in self._short_term:
-            count = len(self._short_term[session_id])
-            del self._short_term[session_id]
-            self._stats["short_term_sessions"] -= 1
-            self._stats["short_term_total"] -= count
+        with self._lock:
+            if session_id in self._short_term:
+                count = len(self._short_term[session_id])
+                del self._short_term[session_id]
+                self._stats["short_term_sessions"] -= 1
+                self._stats["short_term_total"] -= count
     
     # ==================== 长期记忆 ====================
     
@@ -163,30 +171,37 @@ class MemoryManager:
             "content": content,
             "metadata": metadata or {}
         }
-        self._long_term_data.append(entry)
-        self._stats["long_term_count"] += 1
-        
-        # 更新缓存
-        cache_key = f"lt_{self._stats['long_term_count']}"
-        self._long_term_cache.set(cache_key, entry)
+        with self._lock:
+            self._long_term_data.append(entry)
+            self._stats["long_term_count"] += 1
+            
+            # 更新缓存
+            cache_key = f"lt_{self._stats['long_term_count']}"
+            self._long_term_cache.set(cache_key, entry)
         
         return memory_id
     
     def store_batch_to_long_term(self, entries: List[Dict]):
         """批量存储到长期记忆（优化）"""
-        for entry in entries:
-            content = entry.get("content", "")
-            metadata = entry.get("metadata", {})
-            self.store_to_long_term(content, metadata)
+        with self._lock:
+            for entry in entries:
+                content = entry.get("content", "")
+                metadata = entry.get("metadata", {})
+                self.store_to_long_term(content, metadata)
     
     def search_long_term(self, query: str, limit: int = 5) -> List[Dict]:
         """搜索长期记忆（优化 - 简单关键词匹配）"""
         results = []
         query_lower = query.lower()
         query_words = set(query_lower.split())
+        if not query_words:
+            return results
         
+        with self._lock:
+            recent_entries = list(self._long_term_data[-100:])
+
         # 反向遍历（最新的优先）
-        for entry in reversed(self._long_term_data[-100:]):  # 只搜索最近100条
+        for entry in reversed(recent_entries):  # 只搜索最近100条
             content_lower = entry["content"].lower()
             
             # 简单匹配
@@ -213,19 +228,23 @@ class MemoryManager:
     
     def set_working_memory(self, task_id: str, state: Dict):
         """设置工作记忆"""
-        if task_id not in self._working_memory:
-            self._stats["working_memory_count"] += 1
-        self._working_memory[task_id] = state
+        with self._lock:
+            if task_id not in self._working_memory:
+                self._stats["working_memory_count"] += 1
+            self._working_memory[task_id] = state
     
     def get_working_memory(self, task_id: str) -> Optional[Dict]:
         """获取工作记忆"""
-        return self._working_memory.get(task_id)
+        with self._lock:
+            state = self._working_memory.get(task_id)
+            return dict(state) if isinstance(state, dict) else state
     
     def clear_working_memory(self, task_id: str):
         """清空工作记忆"""
-        if task_id in self._working_memory:
-            del self._working_memory[task_id]
-            self._stats["working_memory_count"] -= 1
+        with self._lock:
+            if task_id in self._working_memory:
+                del self._working_memory[task_id]
+                self._stats["working_memory_count"] -= 1
     
     # ==================== 兼容方法 ====================
     
@@ -264,21 +283,23 @@ class MemoryManager:
     
     def stats(self) -> Dict:
         """获取统计信息"""
-        return {
-            **self._stats,
-            "cache_size": self._long_term_cache.size()
-        }
+        with self._lock:
+            return {
+                **self._stats,
+                "cache_size": self._long_term_cache.size()
+            }
     
     def clear_all(self):
         """清空所有记忆"""
-        self._short_term.clear()
-        self._long_term_cache.clear()
-        self._long_term_data.clear()
-        self._working_memory.clear()
-        
-        self._stats = {
-            "short_term_sessions": 0,
-            "short_term_total": 0,
-            "long_term_count": 0,
-            "working_memory_count": 0
-        }
+        with self._lock:
+            self._short_term.clear()
+            self._long_term_cache.clear()
+            self._long_term_data.clear()
+            self._working_memory.clear()
+            
+            self._stats = {
+                "short_term_sessions": 0,
+                "short_term_total": 0,
+                "long_term_count": 0,
+                "working_memory_count": 0
+            }

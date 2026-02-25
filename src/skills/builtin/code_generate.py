@@ -5,6 +5,7 @@
 
 from ..base import BaseSkill, SkillResult
 from typing import Optional
+from src.generator.ai_generator import CodeGenerator
 
 
 class CodeGenerateSkill(BaseSkill):
@@ -28,6 +29,16 @@ class CodeGenerateSkill(BaseSkill):
         "required": ["description"]
     }
     version = "1.0.0"
+
+    def __init__(self):
+        super().__init__()
+        self.code_generator = None
+
+        try:
+            self.code_generator = CodeGenerator()
+            self.logger.info("CodeGenerateSkill 已接入 CodeGenerator")
+        except Exception as e:
+            self.logger.warning(f"CodeGenerator 初始化失败，降级到模板生成: {e}")
     
     async def execute(
         self,
@@ -44,6 +55,27 @@ class CodeGenerateSkill(BaseSkill):
         Returns:
             生成结果
         """
+        if self.code_generator:
+            try:
+                generated = await self.code_generator.generate(
+                    description=description,
+                    language=language
+                )
+                if generated.success:
+                    return SkillResult(
+                        success=True,
+                        output=generated.code,
+                        data={
+                            "language": generated.language,
+                            "description": description
+                        }
+                    )
+                self.logger.warning(
+                    f"CodeGenerator 生成失败，降级到模板生成: {generated.error}"
+                )
+            except Exception as e:
+                self.logger.warning(f"CodeGenerator 调用异常，降级到模板生成: {e}")
+
         # 模板代码（后续接入 AI）
         templates = {
             "python": self._generate_python,

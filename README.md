@@ -1,6 +1,6 @@
 # AI Assistant - 企业级自动化助手
 
-[![Version](https://img.shields.io/badge/version-0.3.0-blue.svg)](https://github.com/your-org/ai-assistant)
+[![Version](https://img.shields.io/badge/version-0.4.0-blue.svg)](https://github.com/your-org/ai-assistant)
 [![Python](https://img.shields.io/badge/python-3.11%2B-green.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 [![Coverage](https://img.shields.io/badge/coverage-83%25-brightgreen.svg)](docs/API.md)

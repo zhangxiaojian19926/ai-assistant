@@ -7,6 +7,9 @@ from dataclasses import dataclass
 import logging
 import os
 import json
+import asyncio
+
+from src.errors import ErrorCode
 
 logger = logging.getLogger(__name__)
 
@@ -268,7 +271,8 @@ class RAGSystem:
 答案："""
 
         try:
-            async with aiohttp.ClientSession() as session:
+            timeout = aiohttp.ClientTimeout(total=15)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
                     f"{self.api_base}/chat/completions",
                     headers={
@@ -287,6 +291,12 @@ class RAGSystem:
                     result = await response.json()
                     return result["choices"][0]["message"]["content"]
 
+        except asyncio.TimeoutError:
+            logger.warning(
+                "RAG AI 请求超时: timeout=15s, error_code=%s",
+                ErrorCode.AI_API_TIMEOUT.value,
+            )
+            return f"基于检索到的内容，相关度最高的信息是：{context[:200]}..."
         except Exception as e:
             logger.error(f"AI 生成失败: {e}")
             return f"基于检索到的内容，相关度最高的信息是：{context[:200]}..."
