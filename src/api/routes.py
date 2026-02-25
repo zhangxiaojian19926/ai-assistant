@@ -102,7 +102,7 @@ app = FastAPI(
     version=APP_VERSION,
 )
 init_health_state(app)
-setup_metrics(app)
+setup_metrics(app, register_endpoint=False)
 setup_tracing(app)
 setup_oidc(app)
 setup_audit(app)
@@ -339,6 +339,21 @@ def get_mcp() -> MCPProtocol:
 
 # ==================== API 路由 ====================
 
+# 延迟导入子路由，避免与本模块共享依赖/缓存产生循环导入初始化问题。
+from src.api.routers.chat import router as chat_router
+from src.api.routers.code import router as code_router
+from src.api.routers.health import router as health_router
+from src.api.routers.mcp import router as mcp_router
+from src.api.routers.metrics import router as metrics_router
+from src.api.routers.skills import router as skills_router
+
+app.include_router(metrics_router)
+app.include_router(health_router)
+app.include_router(chat_router)
+app.include_router(code_router)
+app.include_router(skills_router)
+app.include_router(mcp_router)
+
 
 @app.get("/", tags=["Root"])
 async def root():
@@ -349,264 +364,9 @@ async def root():
     }
 
 
-@app.get("/health", response_model=HealthResponse, tags=["System"])
-async def health():
-    dependencies = collect_dependency_statuses(app)
-    components = {
-        "agent": {"ok": True, "status": "healthy", "required": True},
-        "skills_registry": {
-            "ok": True,
-            "status": "initialized" if _registry_cache is not None else "lazy",
-            "required": True,
-        },
-        "mcp": {
-            "ok": True,
-            "status": "initialized" if _mcp_cache is not None else "lazy",
-            "required": True,
-        },
-        "rate_limiter": {
-            "ok": Limiter is not None and get_remote_address is not None,
-            "status": "healthy" if (Limiter and get_remote_address) else "degraded",
-            "required": False,
-        },
-        "rbac": {**rbac_status(app), "required": False},
-        "oidc": {**oidc_status(app), "required": False},
-        "audit": {**audit_status(app), "required": False},
-        "secrets": {**secrets_status(app), "required": False},
-        "rollout": {**rollout_status(app), "required": False},
-        "tracing": {**tracing_status(app), "required": False},
-        "metrics": {**metrics_status(app), "required": False},
-    }
-    return HealthResponse(
-        **build_health_report(
-            app,
-            version=APP_VERSION,
-            components=components,
-            dependencies=dependencies,
-            extra={"security": get_security_info()},
-        )
-    )
-
-
-@app.get("/ready", response_model=ReadyResponse, tags=["System"])
-async def ready():
-    dependencies = collect_dependency_statuses(app)
-    components = {
-        "agent": {"ok": True, "status": "ready", "required": True},
-        "skills_registry": {"ok": False, "status": "unknown", "required": True},
-        "mcp": {"ok": False, "status": "unknown", "required": True},
-    }
-
-    try:
-        get_skill_registry()
-        components["skills_registry"] = {"ok": True, "status": "ready", "required": True}
-    except Exception as exc:  # pragma: no cover - runtime dependency failure
-        components["skills_registry"] = {
-            "ok": False,
-            "status": "unhealthy",
-            "required": True,
-            "error": str(exc),
-        }
-
-    try:
-        get_mcp()
-        components["mcp"] = {"ok": True, "status": "ready", "required": True}
-    except Exception as exc:  # pragma: no cover
-        components["mcp"] = {
-            "ok": False,
-            "status": "unhealthy",
-            "required": True,
-            "error": str(exc),
-        }
-
-    readiness = build_readiness_report(
-        app,
-        version=APP_VERSION,
-        required_components=components,
-        dependencies=dependencies,
-    )
-    if readiness["ready"]:
-        return ReadyResponse(**readiness)
-    return JSONResponse(status_code=503, content=readiness)
-
-
 @app.get("/security", tags=["System"])
 async def security_status():
     return get_security_info()
-
-
-@app.post("/api/v1/chat", response_model=ChatResponse, tags=["Chat"])
-@limiter.limit("10/minute")
-async def chat(request: Request, payload: ChatRequest, response: Response):
-    limited = _check_rate_limit_compat(request)
-    if limited is not None:
-        return limited
-    try:
-        agent = get_agent()
-        result = await agent.process(payload.message, session_id=payload.session_id)
-        _apply_rate_limit_headers(response, request.url.path)
-
-        return ChatResponse(
-            response=result if isinstance(result, str) else str(result),
-            session_id=payload.session_id,
-            intent=None,
-        )
-    except ValueError as exc:
-        logger.warning("chat validation failed: %s", exc)
-        raise AppException(status_code=400, code="INVALID_INPUT", message=str(exc)) from exc
-    except AppException:
-        raise
-    except Exception as exc:
-        _log_api_error(
-            "exception",
-            request,
-            message="chat failed",
-            error_code="CHAT_FAILED",
-            status_code=500,
-            exc=exc,
-        )
-        raise AppException(status_code=500, code="CHAT_FAILED", message="请求处理失败") from exc
-
-
-@app.post("/api/v1/execute", response_model=ExecuteResponse, tags=["Code"])
-@limiter.limit("20/minute")
-async def execute(request: Request, payload: ExecuteRequest, response: Response):
-    import time
-
-    start_time = time.time()
-    limited = _check_rate_limit_compat(request)
-    if limited is not None:
-        return limited
-
-    try:
-        sandbox = CodeSandbox(timeout=payload.timeout, use_docker=True)
-        result = await sandbox.run(payload.code, language=payload.language)
-        _apply_rate_limit_headers(response, request.url.path)
-        record_audit_event(
-            request.app,
-            action="code.execute",
-            result="success" if result.success else "failed",
-            principal=getattr(request.state, "auth_principal", None),
-            trace_id=getattr(request.state, "trace_id", None),
-            details={"language": payload.language},
-        )
-
-        return ExecuteResponse(
-            success=result.success,
-            output=result.output,
-            error=None if result.success else "代码执行失败",
-            execution_time=result.duration,
-            code="OK" if result.success else "EXECUTION_FAILED",
-            message="ok" if result.success else "代码执行失败",
-        )
-    except AppException:
-        raise
-    except Exception as exc:
-        _log_api_error(
-            "exception",
-            request,
-            message="execute failed",
-            error_code="EXECUTION_FAILED",
-            status_code=500,
-            exc=exc,
-        )
-        return ExecuteResponse(
-            success=False,
-            error="代码执行失败",
-            execution_time=time.time() - start_time,
-            code="EXECUTION_FAILED",
-            message="代码执行失败",
-        )
-
-
-@app.get("/api/v1/skills", response_model=List[SkillInfo], tags=["Skills"])
-async def list_skills():
-    registry = get_skill_registry()
-    skills = registry.list()
-
-    return [
-        SkillInfo(
-            name=s["name"],
-            description=s["description"],
-            parameters=s.get("parameters", {}),
-        )
-        for s in skills
-    ]
-
-
-@app.post("/api/v1/skills/call", response_model=SkillCallResponse, tags=["Skills"])
-@limiter.limit("30/minute")
-async def call_skill(request: Request, payload: SkillCallRequest, response: Response):
-    limited = _check_rate_limit_compat(request)
-    if limited is not None:
-        return limited
-    if payload.name not in SKILL_WHITELIST:
-        _apply_rate_limit_headers(response, request.url.path)
-        return SkillCallResponse(
-            success=False,
-            code="SKILL_FORBIDDEN",
-            message="技能不允许调用",
-            error="技能不允许调用",
-        )
-
-    try:
-        registry = get_skill_registry()
-        result = await registry.call(payload.name, **payload.arguments)
-        _apply_rate_limit_headers(response, request.url.path)
-
-        return SkillCallResponse(
-            success=result.success,
-            result={"output": result.output, "data": result.data} if result.success else None,
-            error=None if result.success else "技能执行失败",
-            code="OK" if result.success else "SKILL_EXECUTION_FAILED",
-            message="ok" if result.success else "技能执行失败",
-        )
-    except AppException:
-        raise
-    except Exception as exc:
-        _log_api_error(
-            "exception",
-            request,
-            message="skill call failed",
-            error_code="SKILL_EXECUTION_FAILED",
-            status_code=500,
-            exc=exc,
-        )
-        _apply_rate_limit_headers(response, request.url.path)
-        return SkillCallResponse(
-            success=False,
-            code="SKILL_EXECUTION_FAILED",
-            message="技能执行失败",
-            error="技能执行失败",
-        )
-    finally:
-        # 合规留痕：记录技能调用（成功/失败细节由上层 result/error 体现）
-        record_audit_event(
-            request.app,
-            action="skill.call",
-            result="attempted",
-            principal=getattr(request.state, "auth_principal", None),
-            trace_id=getattr(request.state, "trace_id", None),
-            details={"skill": payload.name},
-        )
-
-
-@app.get("/api/v1/mcp/tools", tags=["MCP"])
-async def list_mcp_tools():
-    mcp = get_mcp()
-    return mcp.list_tools()
-
-
-@app.get("/api/v1/mcp/resources", tags=["MCP"])
-async def list_mcp_resources():
-    mcp = get_mcp()
-    return mcp.list_resources()
-
-
-@app.get("/api/v1/mcp/prompts", tags=["MCP"])
-async def list_mcp_prompts():
-    mcp = get_mcp()
-    return mcp.list_prompts()
 
 
 @app.post("/api/v1/warmup", tags=["System"])

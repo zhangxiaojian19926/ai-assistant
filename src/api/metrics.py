@@ -121,8 +121,8 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             self._update_error_rate(is_error=is_error)
 
 
-def setup_metrics(app) -> None:
-    """注册 Prometheus 指标中间件与 /metrics 端点（依赖存在时）。"""
+def setup_metrics(app, *, register_endpoint: bool = True) -> None:
+    """注册 Prometheus 指标中间件与指标暴露端点（依赖存在时）。"""
     if getattr(app.state, "metrics_initialized", False):
         return
 
@@ -143,7 +143,9 @@ def setup_metrics(app) -> None:
         logger.warning(msg)
 
     if Instrumentator is not None:
-        Instrumentator().instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
+        instrumentator = Instrumentator().instrument(app)
+        if register_endpoint:
+            instrumentator.expose(app, endpoint="/metrics", include_in_schema=False)
         metrics_info["instrumentator_enabled"] = True
         metrics_info["enabled"] = True
     elif _instrumentator_import_error is not None:
@@ -152,7 +154,7 @@ def setup_metrics(app) -> None:
         logger.warning(msg)
 
     # 依赖不存在时至少返回一个占位端点，避免 404（便于运维排障）
-    if not metrics_info["instrumentator_enabled"]:
+    if register_endpoint and not metrics_info["instrumentator_enabled"]:
         from fastapi import APIRouter
         from fastapi.responses import PlainTextResponse
 
