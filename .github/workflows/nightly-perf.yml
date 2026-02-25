@@ -1,0 +1,74 @@
+name: Nightly Performance Gate
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+jobs:
+  perf-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-perf-${{ hashFiles('requirements.txt', 'test-requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-perf-
+            ${{ runner.os }}-pip-
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r test-requirements.txt
+
+      - name: Run nightly perf gate
+        env:
+          API_KEY: ci-test-key-123
+          ARTIFACT_DIR: artifacts/perf
+          BENCHMARK_ITERATIONS: '500'
+          BENCHMARK_WARMUP: '50'
+          BENCHMARK_BASELINE: ops/perf/baselines/benchmark_smoke_baseline.json
+          BENCHMARK_MAX_REGRESSION_PCT: '400'
+          STRESS_MODE: inprocess
+          STRESS_PATH: /health
+          STRESS_REQUESTS: '300'
+          STRESS_CONCURRENCY: '30'
+          STRESS_MIN_SUCCESS_RATE: '99'
+          STRESS_MIN_THROUGHPUT_RPS: '20'
+          STRESS_MAX_P95_MS: '1000'
+        run: bash scripts/ci/perf_gate.sh
+
+      - name: Upload performance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-perf-${{ github.run_id }}
+          path: artifacts/perf/
+          if-no-files-found: warn
+
+      - name: Failure notification (GitHub summary + optional webhook)
+        if: failure()
+        env:
+          PERF_WEBHOOK_URL: ${{ secrets.PERF_ALERT_WEBHOOK_URL }}
+        run: |
+          echo "## Nightly Perf Gate Failed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Workflow: $GITHUB_WORKFLOW" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Ref: $GITHUB_REF" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Nightly perf gate failed. See artifacts and job logs."
+          if [ -n "${PERF_WEBHOOK_URL:-}" ]; then
+            payload=$(printf '{"text":"Nightly perf gate failed for %s (%s) run %s"}' "$GITHUB_REPOSITORY" "$GITHUB_REF" "$GITHUB_RUN_ID")
+            curl -sS -X POST -H 'Content-Type: application/json' --data "$payload" "$PERF_WEBHOOK_URL" >/dev/null || true
+          fi
