@@ -10,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 
 from config.security import API_KEY
 from src.api import app
+import src.api.rbac as rbac
 import src.api.routes as routes
 
 
@@ -90,3 +91,31 @@ class TestRBACRed:
         _set_role_map("readonly")
         resp = await client.get("/api/v1/mcp/tools", headers={"X-API-Key": API_KEY})
         assert resp.status_code == 200
+
+    async def test_permission_denied_records_audit_event(self, client, monkeypatch):
+        _set_role_map("readonly")
+        captured = {}
+
+        def _fake_record(app_obj, **kwargs):  # noqa: ANN001
+            captured["app"] = app_obj
+            captured["kwargs"] = kwargs
+
+        monkeypatch.setattr(rbac, "record_audit_event", _fake_record)
+
+        resp = await client.post(
+            "/api/v1/execute",
+            json={"code": "print(1)"},
+            headers={"X-API-Key": API_KEY, "X-Trace-Id": "trace-rbac-deny-1"},
+        )
+
+        assert resp.status_code == 403
+        assert captured["app"] is app
+        assert captured["kwargs"]["action"] == "rbac.deny"
+        assert captured["kwargs"]["result"] == "forbidden"
+        assert captured["kwargs"]["principal"] == {"api_key": API_KEY, "role": "readonly"}
+        assert captured["kwargs"]["trace_id"] == "trace-rbac-deny-1"
+        assert captured["kwargs"]["details"] == {
+            "path": "/api/v1/execute",
+            "method": "POST",
+            "permission": "code:execute",
+        }

@@ -10,6 +10,8 @@ from typing import Dict, Optional, Set
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
+from src.api.audit import record_audit_event
+
 
 class Role(str, Enum):
     READONLY = "readonly"
@@ -87,9 +89,25 @@ class RBACMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request, call_next):
         permission = _permission_for_request(request.url.path, request.method)
-        role = _resolve_role(request.app, request.headers.get(self.api_key_header))
+        api_key = request.headers.get(self.api_key_header)
+        role = _resolve_role(request.app, api_key)
 
         if not _is_allowed(role, permission):
+            record_audit_event(
+                request.app,
+                action="rbac.deny",
+                result="forbidden",
+                principal={
+                    "api_key": api_key,
+                    "role": role.value if isinstance(role, Role) else None,
+                },
+                trace_id=getattr(request.state, "trace_id", None),
+                details={
+                    "path": request.url.path,
+                    "method": request.method,
+                    "permission": permission.value if isinstance(permission, Permission) else None,
+                },
+            )
             return JSONResponse(
                 status_code=403,
                 content={"code": "FORBIDDEN", "message": "权限不足，禁止访问"},
