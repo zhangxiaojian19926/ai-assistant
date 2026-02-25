@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from fastapi import APIRouter, Request, Response
 
 from src.api.schemas import ChatRequest, ChatResponse
@@ -22,13 +23,16 @@ async def chat(
     if limited is not None:
         return limited
     try:
+        # 如果 session_id 为 None，自动生成一个
+        session_id = payload.session_id or str(uuid.uuid4())
+
         agent = routes_module.get_agent()
-        result = await agent.process(payload.message, session_id=payload.session_id)
+        result = await agent.process(payload.message, session_id=session_id)
         routes_module._apply_rate_limit_headers(response, request.url.path)
 
         return ChatResponse(
             response=result if isinstance(result, str) else str(result),
-            session_id=payload.session_id,
+            session_id=session_id,
             intent=None,
         )
     except ValueError as exc:

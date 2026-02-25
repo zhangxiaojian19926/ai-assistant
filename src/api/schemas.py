@@ -31,7 +31,7 @@ class ChatRequest(BaseModel):
     """对话请求"""
 
     message: str = Field(..., max_length=CHAT_REQUEST_MAX_LENGTH)
-    session_id: str = Field(..., min_length=1)
+    session_id: Optional[str] = Field(default=None, min_length=1)
 
     @field_validator("message")
     @classmethod
