@@ -45,6 +45,7 @@ curl -H "X-API-Key: your-api-key" http://localhost:8000/api/v1/chat
 **配置**:
 ```bash
 USE_DOCKER=true
+ALLOW_HOST_DOCKER_SOCKET=false  # 默认禁止宿主机 docker.sock
 MEMORY_LIMIT=256
 CPU_LIMIT=1.0
 ```
@@ -54,6 +55,12 @@ CPU_LIMIT=1.0
 - ✅ 资源限制
 - ✅ 网络隔离
 - ✅ 文件系统隔离
+
+**生产环境限制（新增）**:
+- 生产环境 `docker-compose.yml` 不再示例挂载 `/var/run/docker.sock`
+- `ALLOW_HOST_DOCKER_SOCKET` 默认 `false`
+- 当 `ENV=production` 且 `ALLOW_HOST_DOCKER_SOCKET=true` 时，服务启动会被拒绝
+- 如需本地调试访问宿主机 Docker，请仅在本地覆盖配置（例如 `docker-compose.override.yml`）
 
 ### 3. 🔐 HTTPS 加密 (VUL-003)
 
@@ -180,6 +187,7 @@ curl http://localhost:8000/security
 - [ ] 修改 `API_KEY` 为强随机值
 - [ ] 设置 `ENV=production`
 - [ ] 启用 `USE_DOCKER=true`
+- [ ] 确认 `ALLOW_HOST_DOCKER_SOCKET=false`
 - [ ] 配置 HTTPS 证书
 - [ ] 设置 `FORCE_HTTPS=true`
 - [ ] 审查并调整资源限制

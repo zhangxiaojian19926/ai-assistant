@@ -19,7 +19,7 @@ import uuid
 
 from config.security import (
     USE_DOCKER, MEMORY_LIMIT, CPU_LIMIT, EXECUTION_TIMEOUT,
-    DANGEROUS_PATTERNS, MAX_CODE_LENGTH, DISABLE_NETWORK
+    DANGEROUS_PATTERNS, MAX_CODE_LENGTH, DISABLE_NETWORK, ALLOW_HOST_DOCKER_SOCKET
 )
 from src.errors import ErrorCode
 from src.observability.otel_compat import get_tracer as get_otel_tracer, safe_set_attribute, mark_span_ok, mark_span_error
@@ -78,6 +78,7 @@ class CodeSandbox:
         self.cpu_limit = cpu_limit if cpu_limit is not None else CPU_LIMIT
         self.use_docker = use_docker if use_docker is not None else USE_DOCKER
         self.network_disabled = DISABLE_NETWORK
+        self.allow_host_docker_socket = ALLOW_HOST_DOCKER_SOCKET
     
     async def run(self, code: str, language: str = "python") -> ExecutionResult:
         """执行代码（向后兼容入口）"""
@@ -281,6 +282,21 @@ class CodeSandbox:
             
             output = stdout.decode('utf-8', errors='replace')
             error = stderr.decode('utf-8', errors='replace')
+
+            if (
+                process.returncode != 0
+                and not self.allow_host_docker_socket
+                and "docker.sock" in error.lower()
+            ):
+                logger.error("Docker socket 访问被安全策略阻止（ALLOW_HOST_DOCKER_SOCKET=false）")
+                return ExecutionResult(
+                    success=False,
+                    output="",
+                    error="Docker socket access is blocked by security policy",
+                    exit_code=process.returncode,
+                    duration=0,
+                    error_code=ErrorCode.SANDBOX_UNAVAILABLE.value
+                )
             
             return ExecutionResult(
                 success=process.returncode == 0,
@@ -308,7 +324,7 @@ class CodeSandbox:
             return ExecutionResult(
                 success=False,
                 output="",
-                error="Docker 未安装或未启动",
+                error="Docker 未安装或未启动（不会降级到宿主机执行）",
                 exit_code=-1,
                 duration=0,
                 error_code=ErrorCode.SANDBOX_UNAVAILABLE.value
@@ -359,7 +375,8 @@ class CodeSandbox:
             "memory_limit": self.memory_limit,
             "cpu_limit": self.cpu_limit,
             "use_docker": self.use_docker,
-            "network_disabled": self.network_disabled
+            "network_disabled": self.network_disabled,
+            "allow_host_docker_socket": self.allow_host_docker_socket,
         }
 
 

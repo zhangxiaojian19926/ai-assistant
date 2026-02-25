@@ -19,8 +19,8 @@ services:
       - MAX_CODE_LENGTH=${MAX_CODE_LENGTH:-50000}
       - MAX_MESSAGE_LENGTH=${MAX_MESSAGE_LENGTH:-10000}
     volumes:
-      # Docker socket（用于代码执行隔离）
-      - /var/run/docker.sock:/var/run/docker.sock
+      # 生产环境禁止挂载宿主机 Docker socket（避免容器逃逸风险）
+      # 如需本地调试，请在 docker-compose.override.yml 中显式添加 docker.sock 挂载
       # 数据持久化（可选）
       - ./data:/app/data
       - ./logs:/app/logs

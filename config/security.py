@@ -27,6 +27,9 @@ PUBLIC_ROUTES = ["/", "/health", "/docs", "/openapi.json", "/redoc"]
 # 默认启用 Docker 隔离
 USE_DOCKER = os.getenv("USE_DOCKER", "true").lower() == "true"
 
+# 是否允许访问宿主机 Docker Socket（默认禁止；仅限本地调试显式开启）
+ALLOW_HOST_DOCKER_SOCKET = os.getenv("ALLOW_HOST_DOCKER_SOCKET", "false").lower() == "true"
+
 # 内存限制 (MB)
 MEMORY_LIMIT = int(os.getenv("MEMORY_LIMIT", "256"))
 
@@ -124,6 +127,7 @@ def get_security_info() -> dict:
     return {
         "auth_enabled": ENABLE_AUTH,
         "docker_enabled": USE_DOCKER,
+        "allow_host_docker_socket": ALLOW_HOST_DOCKER_SOCKET,
         "https_enabled": FORCE_HTTPS,
         "is_production": IS_PRODUCTION,
         "memory_limit_mb": MEMORY_LIMIT,
@@ -139,4 +143,9 @@ def validate_security_startup() -> None:
     if ENABLE_AUTH and (not API_KEY or API_KEY == DEFAULT_API_KEY):
         raise RuntimeError(
             "API_KEY 未设置或仍为默认值，已拒绝启动。请设置安全的 API_KEY 后再启动。"
+        )
+
+    if IS_PRODUCTION and ALLOW_HOST_DOCKER_SOCKET:
+        raise RuntimeError(
+            "生产环境禁止启用宿主机 Docker socket（ALLOW_HOST_DOCKER_SOCKET=true）。"
         )
