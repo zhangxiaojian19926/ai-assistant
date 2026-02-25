@@ -6,6 +6,13 @@
 import os
 from typing import List
 
+
+def _get_bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
 # ==================== API 认证配置 ====================
 
 # API Key（从环境变量读取）
@@ -107,7 +114,7 @@ SSL_KEY_FILE = os.getenv("SSL_KEY_FILE", "")
 IS_PRODUCTION = os.getenv("ENV", "development") == "production"
 
 # 是否隐藏详细错误
-HIDE_ERROR_DETAILS = IS_PRODUCTION
+HIDE_ERROR_DETAILS = _get_bool_env("HIDE_ERROR_DETAILS", IS_PRODUCTION)
 
 
 # ==================== 安全头配置 ====================
@@ -130,6 +137,7 @@ def get_security_info() -> dict:
         "allow_host_docker_socket": ALLOW_HOST_DOCKER_SOCKET,
         "https_enabled": FORCE_HTTPS,
         "is_production": IS_PRODUCTION,
+        "hide_error_details": HIDE_ERROR_DETAILS,
         "memory_limit_mb": MEMORY_LIMIT,
         "cpu_limit": CPU_LIMIT,
         "max_code_length": MAX_CODE_LENGTH,

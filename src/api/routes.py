@@ -286,6 +286,18 @@ def _log_api_error(
         logger.info(message, extra=extra)
 
 
+def _should_hide_error_details() -> bool:
+    return bool(HIDE_ERROR_DETAILS)
+
+
+def _protected_error_message(*, status_code: int, default_message: str, detail_message: Optional[str] = None) -> str:
+    if _should_hide_error_details() and status_code >= 500:
+        return "服务器内部错误"
+    if detail_message:
+        return detail_message
+    return default_message
+
+
 app.add_middleware(SecurityMiddleware)
 app.add_middleware(RequestSizeLimitMiddleware)
 app.add_middleware(AuthMiddleware)
@@ -637,9 +649,19 @@ async def app_error_handler(request: Request, exc: AppException):
         status_code=exc.status_code,
     )
     trace_id = getattr(request.state, "trace_id", None)
+    message = _protected_error_message(
+        status_code=exc.status_code,
+        default_message=exc.message,
+        detail_message=exc.message,
+    )
     return JSONResponse(
         status_code=exc.status_code,
-        content=exc.to_dict(trace_id=trace_id),
+        content=AppException(
+            status_code=exc.status_code,
+            code=exc.code,
+            message=message,
+            details=exc.details,
+        ).to_dict(trace_id=trace_id),
     )
 
 
@@ -653,7 +675,11 @@ async def global_exception_handler(request: Request, exc: Exception):
         status_code=500,
         exc=exc,
     )
-    message = "服务器内部错误" if HIDE_ERROR_DETAILS else "请求处理失败"
+    message = _protected_error_message(
+        status_code=500,
+        default_message="请求处理失败",
+        detail_message=str(exc),
+    )
     trace_id = getattr(request.state, "trace_id", None)
     app_exc = AppException(status_code=500, code="INTERNAL_ERROR", message=message)
     return JSONResponse(
