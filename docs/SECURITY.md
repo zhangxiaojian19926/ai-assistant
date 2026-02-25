@@ -194,6 +194,27 @@ curl http://localhost:8000/security
 - [ ] 配置日志和监控
 - [ ] 设置防火墙规则
 
+## 告警与监控（P3.1 运维闭环）
+
+为提升安全事件与稳定性问题的可见性，仓库已补充 Prometheus/Grafana 运维告警配置：
+
+- Prometheus 告警规则：`prometheus/alerts.yml`
+- Grafana 运维仪表盘：`ops/grafana/dashboards/ai-assistant-ops-overview.json`
+
+已配置的核心告警：
+
+- `HighErrorRate`：5 分钟窗口错误率 > 5%
+- `HighLatency`：P99 延迟 > 1s（持续 10 分钟）
+- `HighMemoryUsage`：节点或容器内存使用率 > 80%
+- `ServiceDown`：`up{job=\"ai-assistant\"} == 0`（服务不可达）
+
+建议：
+
+- 将告警接收方接入 Pager/IM（如 Slack、飞书、PagerDuty）
+- 为 `job=\"ai-assistant\"` 配置稳定的 Prometheus scrape target 标签
+- 在生产环境同时部署 `node_exporter`（CPU/内存）与应用 `/metrics` 采集
+- 根据实际流量分层设置 `warning`/`critical` 阈值，避免夜间误报
+
 ## 安全测试
 
 运行安全测试套件:

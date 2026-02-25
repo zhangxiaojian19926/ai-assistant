@@ -1,0 +1,63 @@
+groups:
+  - name: ai-assistant-alerts
+    interval: 30s
+    rules:
+      - alert: HighErrorRate
+        expr: |
+          (
+            sum(rate(ai_assistant_http_errors_total[5m]))
+            /
+            clamp_min(sum(rate(ai_assistant_http_requests_total[5m])), 1)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          service: ai-assistant
+        annotations:
+          summary: "AI Assistant error rate is above 5%"
+          description: "5m error ratio exceeded 5% for service {{ $labels.service }} (value={{ $value | humanizePercentage }})"
+
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le, path) (rate(ai_assistant_http_request_duration_seconds_bucket{path!="/metrics"}[5m]))
+          ) > 1
+        for: 10m
+        labels:
+          severity: warning
+          service: ai-assistant
+        annotations:
+          summary: "AI Assistant P99 latency is above 1s"
+          description: "P99 latency for path {{ $labels.path }} exceeded 1s for 10m (value={{ $value }}s)"
+
+      - alert: HighMemoryUsage
+        expr: |
+          (
+            100 * (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes))
+          ) > 80
+          or
+          (
+            100 * (
+              container_memory_working_set_bytes{container!="", image!=""}
+              /
+              clamp_min(container_spec_memory_limit_bytes{container!="", image!=""}, 1)
+            )
+          ) > 80
+        for: 10m
+        labels:
+          severity: warning
+          service: ai-assistant
+        annotations:
+          summary: "Memory usage is above 80%"
+          description: "Host/container memory utilization exceeded 80% for 10m (value={{ $value }})"
+
+      - alert: ServiceDown
+        expr: up{job="ai-assistant"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: ai-assistant
+        annotations:
+          summary: "AI Assistant service target is down"
+          description: "Prometheus target {{ $labels.instance }} (job={{ $labels.job }}) has been unreachable for 2m"

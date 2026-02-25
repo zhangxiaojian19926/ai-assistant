@@ -1,0 +1,171 @@
+{
+  "title": "AI Assistant Ops Overview",
+  "uid": "ai-assistant-ops",
+  "schemaVersion": 39,
+  "version": 1,
+  "timezone": "browser",
+  "refresh": "10s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 100,
+      "type": "row",
+      "title": "系统概览面板",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Service Availability (up)",
+      "targets": [
+        {
+          "expr": "max(up{job=~\"ai-assistant|api\"})",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "red", "value": 0},
+              {"color": "green", "value": 1}
+            ]
+          }
+        }
+      },
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 1}
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "CPU Usage % (node)",
+      "targets": [
+        {
+          "expr": "100 * (1 - avg by(instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m])))",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {"h": 5, "w": 9, "x": 6, "y": 1}
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Memory Usage %",
+      "targets": [
+        {
+          "expr": "100 * (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes))",
+          "legendFormat": "node {{instance}}",
+          "refId": "A"
+        },
+        {
+          "expr": "100 * (container_memory_working_set_bytes{container!=\"\", image!=\"\"} / clamp_min(container_spec_memory_limit_bytes{container!=\"\", image!=\"\"}, 1))",
+          "legendFormat": "container {{container}}",
+          "refId": "B"
+        }
+      ],
+      "gridPos": {"h": 5, "w": 9, "x": 15, "y": 1}
+    },
+    {
+      "id": 101,
+      "type": "row",
+      "title": "API性能面板",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 6}
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Request Rate (RPS)",
+      "targets": [
+        {
+          "expr": "sum(rate(ai_assistant_http_requests_total{path!='/metrics'}[5m]))",
+          "legendFormat": "total",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 7}
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Latency P95 / P99 (s)",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(ai_assistant_http_request_duration_seconds_bucket{path!='/metrics'}[5m])))",
+          "legendFormat": "p95",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(ai_assistant_http_request_duration_seconds_bucket{path!='/metrics'}[5m])))",
+          "legendFormat": "p99",
+          "refId": "B"
+        }
+      ],
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 7}
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "P99 Latency by Path (s)",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum by (le, path) (rate(ai_assistant_http_request_duration_seconds_bucket{path!='/metrics'}[5m])))",
+          "legendFormat": "{{path}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 7}
+    },
+    {
+      "id": 102,
+      "type": "row",
+      "title": "错误追踪面板",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 15}
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Error Rate Ratio",
+      "targets": [
+        {
+          "expr": "ai_assistant_http_error_rate_ratio",
+          "legendFormat": "ratio",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 16}
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "HTTP 5xx / Exceptions (per second)",
+      "targets": [
+        {
+          "expr": "sum by (kind) (rate(ai_assistant_http_errors_total[5m]))",
+          "legendFormat": "{{kind}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 16}
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "5xx Errors by Path",
+      "targets": [
+        {
+          "expr": "sum by (path) (rate(ai_assistant_http_errors_total{kind='response'}[5m]))",
+          "legendFormat": "{{path}}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 16}
+    }
+  ]
+}
