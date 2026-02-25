@@ -9,7 +9,10 @@ from datetime import datetime
 import json
 import logging
 
+from src.observability.otel_compat import get_tracer as get_otel_tracer, safe_set_attribute, mark_span_ok, mark_span_error
+
 logger = logging.getLogger(__name__)
+_TRACER = get_otel_tracer(__name__)
 
 
 @dataclass
@@ -115,31 +118,46 @@ class MCPProtocol:
         Returns:
             执行结果
         """
-        tool = self.get_tool(name)
-        
-        if not tool:
-            return {
-                "content": [{"type": "text", "text": f"工具不存在: {name}"}],
-                "isError": True
-            }
-        
-        if tool.handler:
-            try:
-                result = await tool.handler(**arguments)
+        with _TRACER.start_as_current_span("mcp.call_tool") as span:
+            safe_set_attribute(span, "mcp.tool.name", name)
+            safe_set_attribute(span, "mcp.arguments_count", len(arguments or {}))
+
+            tool = self.get_tool(name)
+            
+            if not tool:
+                safe_set_attribute(span, "mcp.tool.exists", False)
+                safe_set_attribute(span, "mcp.is_error", True)
+                mark_span_error(span, description=f"tool_not_found:{name}")
                 return {
-                    "content": [{"type": "text", "text": str(result)}],
-                    "isError": False
-                }
-            except Exception as e:
-                return {
-                    "content": [{"type": "text", "text": str(e)}],
+                    "content": [{"type": "text", "text": f"工具不存在: {name}"}],
                     "isError": True
                 }
-        
-        return {
-            "content": [{"type": "text", "text": "工具未配置处理器"}],
-            "isError": True
-        }
+            
+            safe_set_attribute(span, "mcp.tool.exists", True)
+            safe_set_attribute(span, "mcp.tool.has_handler", bool(tool.handler))
+            if tool.handler:
+                try:
+                    result = await tool.handler(**arguments)
+                    safe_set_attribute(span, "mcp.is_error", False)
+                    mark_span_ok(span)
+                    return {
+                        "content": [{"type": "text", "text": str(result)}],
+                        "isError": False
+                    }
+                except Exception as e:
+                    safe_set_attribute(span, "mcp.is_error", True)
+                    mark_span_error(span, e)
+                    return {
+                        "content": [{"type": "text", "text": str(e)}],
+                        "isError": True
+                    }
+            
+            safe_set_attribute(span, "mcp.is_error", True)
+            mark_span_error(span, description="tool_handler_missing")
+            return {
+                "content": [{"type": "text", "text": "工具未配置处理器"}],
+                "isError": True
+            }
     
     # ==================== 资源管理 ====================
     
@@ -158,12 +176,19 @@ class MCPProtocol:
     
     async def read_resource(self, uri: str) -> bytes:
         """读取资源"""
-        resource = self.get_resource(uri)
-        
-        if not resource:
-            raise ValueError(f"资源不存在: {uri}")
-        
-        return resource.content
+        with _TRACER.start_as_current_span("mcp.read_resource") as span:
+            safe_set_attribute(span, "mcp.resource.uri", uri)
+            resource = self.get_resource(uri)
+            
+            if not resource:
+                e = ValueError(f"资源不存在: {uri}")
+                mark_span_error(span, e)
+                raise e
+
+            safe_set_attribute(span, "mcp.resource.mime_type", resource.mime_type)
+            safe_set_attribute(span, "mcp.resource.size_bytes", len(resource.content))
+            mark_span_ok(span)
+            return resource.content
     
     # ==================== Prompt 管理 ====================
     
@@ -182,12 +207,20 @@ class MCPProtocol:
     
     def render_prompt(self, name: str, **kwargs) -> str:
         """渲染 Prompt"""
-        prompt = self.get_prompt(name)
-        
-        if not prompt:
-            raise ValueError(f"Prompt 不存在: {name}")
-        
-        return prompt.render(**kwargs)
+        with _TRACER.start_as_current_span("mcp.render_prompt") as span:
+            safe_set_attribute(span, "mcp.prompt.name", name)
+            safe_set_attribute(span, "mcp.prompt.kwargs_count", len(kwargs))
+            prompt = self.get_prompt(name)
+            
+            if not prompt:
+                e = ValueError(f"Prompt 不存在: {name}")
+                mark_span_error(span, e)
+                raise e
+
+            rendered = prompt.render(**kwargs)
+            safe_set_attribute(span, "mcp.prompt.rendered_length", len(rendered))
+            mark_span_ok(span)
+            return rendered
     
     def _load_default_prompts(self) -> None:
         """加载默认 Prompt 模板"""
@@ -276,29 +309,40 @@ class MCPProtocol:
         Returns:
             MCP 响应
         """
-        method = request.get("method")
-        params = request.get("params", {})
-        
-        handlers = {
-            "tools/list": self._handle_tools_list,
-            "tools/call": self._handle_tools_call,
-            "resources/list": self._handle_resources_list,
-            "resources/read": self._handle_resources_read,
-            "prompts/list": self._handle_prompts_list,
-            "prompts/get": self._handle_prompts_get,
-        }
-        
-        handler = handlers.get(method)
-        
-        if handler:
-            return handler(params)
-        
-        return {
-            "error": {
-                "code": -32601,
-                "message": f"未知方法: {method}"
+        with _TRACER.start_as_current_span("mcp.handle_request") as span:
+            method = request.get("method")
+            params = request.get("params", {})
+            safe_set_attribute(span, "mcp.method", method or "")
+            safe_set_attribute(span, "mcp.params_count", len(params) if isinstance(params, dict) else 0)
+            
+            handlers = {
+                "tools/list": self._handle_tools_list,
+                "tools/call": self._handle_tools_call,
+                "resources/list": self._handle_resources_list,
+                "resources/read": self._handle_resources_read,
+                "prompts/list": self._handle_prompts_list,
+                "prompts/get": self._handle_prompts_get,
             }
-        }
+            
+            handler = handlers.get(method)
+            
+            if handler:
+                response = handler(params)
+                safe_set_attribute(span, "mcp.request.handled", True)
+                if isinstance(response, dict) and "error" in response:
+                    mark_span_error(span, description=str(response["error"]))
+                else:
+                    mark_span_ok(span)
+                return response
+            
+            safe_set_attribute(span, "mcp.request.handled", False)
+            mark_span_error(span, description=f"unknown_method:{method}")
+            return {
+                "error": {
+                    "code": -32601,
+                    "message": f"未知方法: {method}"
+                }
+            }
     
     def _handle_tools_list(self, params: dict) -> dict:
         """处理工具列表请求"""

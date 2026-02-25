@@ -21,8 +21,11 @@ from config.security import (
     USE_DOCKER, MEMORY_LIMIT, CPU_LIMIT, EXECUTION_TIMEOUT,
     DANGEROUS_PATTERNS, MAX_CODE_LENGTH, DISABLE_NETWORK
 )
+from src.errors import ErrorCode
+from src.observability.otel_compat import get_tracer as get_otel_tracer, safe_set_attribute, mark_span_ok, mark_span_error
 
 logger = logging.getLogger(__name__)
+_TRACER = get_otel_tracer(__name__)
 
 
 @dataclass
@@ -34,6 +37,7 @@ class ExecutionResult:
     exit_code: int
     duration: float
     timed_out: bool = False
+    error_code: str = ErrorCode.SUCCESS.value
 
 
 class CodeSandbox:
@@ -76,6 +80,36 @@ class CodeSandbox:
         self.network_disabled = DISABLE_NETWORK
     
     async def run(self, code: str, language: str = "python") -> ExecutionResult:
+        """执行代码（向后兼容入口）"""
+        with _TRACER.start_as_current_span("sandbox.run") as span:
+            safe_set_attribute(span, "sandbox.language", language)
+            safe_set_attribute(span, "sandbox.code_length", len(code) if isinstance(code, str) else 0)
+            safe_set_attribute(span, "sandbox.use_docker", self.use_docker)
+            safe_set_attribute(span, "sandbox.timeout_sec", self.timeout)
+            try:
+                result = await self.execute(code, language)
+                success = bool(getattr(result, "success", False))
+                timed_out = bool(getattr(result, "timed_out", False))
+                exit_code = getattr(result, "exit_code", -1)
+                error_code = getattr(result, "error_code", "")
+                duration = float(getattr(result, "duration", 0) or 0)
+                error_text = getattr(result, "error", "")
+
+                safe_set_attribute(span, "sandbox.success", success)
+                safe_set_attribute(span, "sandbox.timed_out", timed_out)
+                safe_set_attribute(span, "sandbox.exit_code", exit_code)
+                safe_set_attribute(span, "sandbox.error_code", error_code)
+                safe_set_attribute(span, "sandbox.duration_ms", round(duration * 1000, 3))
+                if success:
+                    mark_span_ok(span)
+                else:
+                    mark_span_error(span, description=error_text or "sandbox_execution_failed")
+                return result
+            except Exception as e:
+                mark_span_error(span, e)
+                raise
+
+    async def execute(self, code: str, language: str = "python") -> ExecutionResult:
         """执行代码（带安全验证）"""
         start_time = time.time()
         
@@ -88,27 +122,36 @@ class CodeSandbox:
                     output="",
                     error=validation_error,
                     exit_code=-1,
-                    duration=time.time() - start_time
+                    duration=time.time() - start_time,
+                    error_code=ErrorCode.SANDBOX_UNAVAILABLE.value
                 )
-            
-            if self.use_docker:
-                result = await self._run_in_docker(code, language)
-                if (not result.success) and result.error == "Docker 未安装或未启动":
-                    logger.warning("Docker 不可用，降级到 subprocess 执行")
-                    result = await self._run_in_subprocess(code, language)
-            else:
-                result = await self._run_in_subprocess(code, language)
+
+            # 第0阶段安全加固：禁止降级到宿主机 subprocess 执行
+            if not self.use_docker:
+                logger.error("代码执行被拒绝：Docker 执行已禁用（use_docker=False）")
+                return ExecutionResult(
+                    success=False,
+                    output="",
+                    error="沙箱不可用：必须启用 Docker 执行",
+                    exit_code=-1,
+                    duration=time.time() - start_time,
+                    error_code=ErrorCode.SANDBOX_UNAVAILABLE.value
+                )
+
+            result = await self._run_in_docker(code, language)
             
             result.duration = time.time() - start_time
             return result
         
         except Exception as e:
+            logger.exception("代码执行异常")
             return ExecutionResult(
                 success=False,
                 output="",
                 error=str(e),
                 exit_code=-1,
-                duration=time.time() - start_time
+                duration=time.time() - start_time,
+                error_code=ErrorCode.SANDBOX_UNAVAILABLE.value
             )
     
     def _validate_code(self, code: str, language: str) -> Optional[str]:
@@ -141,7 +184,8 @@ class CodeSandbox:
                 output="",
                 error=f"文件创建失败: {e}",
                 exit_code=-1,
-                duration=0
+                duration=0,
+                error_code=ErrorCode.SANDBOX_UNAVAILABLE.value
             )
         
         try:
@@ -169,7 +213,8 @@ class CodeSandbox:
                     output=output,
                     error=error,
                     exit_code=process.returncode,
-                    duration=0
+                    duration=0,
+                    error_code=ErrorCode.SUCCESS.value if process.returncode == 0 else ErrorCode.SANDBOX_UNAVAILABLE.value
                 )
             
             except asyncio.TimeoutError:
@@ -186,7 +231,8 @@ class CodeSandbox:
                     error=f"执行超时（{self.timeout}秒）",
                     exit_code=-1,
                     duration=0,
-                    timed_out=True
+                    timed_out=True,
+                    error_code=ErrorCode.TIMEOUT.value
                 )
         
         finally:
@@ -241,7 +287,8 @@ class CodeSandbox:
                 output=output,
                 error=error,
                 exit_code=process.returncode,
-                duration=0
+                duration=0,
+                error_code=ErrorCode.SUCCESS.value if process.returncode == 0 else ErrorCode.SANDBOX_UNAVAILABLE.value
             )
         
         except asyncio.TimeoutError:
@@ -252,16 +299,19 @@ class CodeSandbox:
                 error="执行超时",
                 exit_code=-1,
                 duration=0,
-                timed_out=True
+                timed_out=True,
+                error_code=ErrorCode.TIMEOUT.value
             )
         
         except FileNotFoundError:
+            logger.error("Docker 不可用：未安装或未启动，拒绝降级到宿主机执行")
             return ExecutionResult(
                 success=False,
                 output="",
                 error="Docker 未安装或未启动",
                 exit_code=-1,
-                duration=0
+                duration=0,
+                error_code=ErrorCode.SANDBOX_UNAVAILABLE.value
             )
 
     async def _cleanup_container(self, container_name: str):
@@ -286,7 +336,8 @@ class CodeSandbox:
                 output="",
                 error=f"文件不存在: {file_path}",
                 exit_code=-1,
-                duration=0
+                duration=0,
+                error_code=ErrorCode.SANDBOX_UNAVAILABLE.value
             )
         
         code = path.read_text()

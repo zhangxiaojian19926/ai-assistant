@@ -12,8 +12,10 @@ from pathlib import Path
 
 from .base import BaseSkill, SkillResult
 from src.errors import ErrorCode
+from src.observability.otel_compat import get_tracer as get_otel_tracer, safe_set_attribute, mark_span_ok, mark_span_error
 
 logger = logging.getLogger(__name__)
+_TRACER = get_otel_tracer(__name__)
 
 # 动态技能模块白名单：通过环境变量覆盖，默认空（不允许动态加载）
 # 示例：ALLOWED_SKILL_MODULES=weather_skill,finance_skill
@@ -105,53 +107,78 @@ class SkillRegistry:
         Returns:
             执行结果
         """
-        skill = self.get(name)
-        
-        if not skill:
-            return SkillResult(
-                success=False,
-                error=f"技能不存在: {name}"
-            )
-        
-        # 验证参数
-        if not skill.validate(**kwargs):
-            return SkillResult(
-                success=False,
-                error=f"参数验证失败"
-            )
-        
-        # 执行
-        try:
-            # 显式创建 task，避免 wait_for 被 monkeypatch/异常短路时泄漏未等待协程。
-            task = asyncio.create_task(skill.execute(**kwargs))
-            result = await asyncio.wait_for(task, timeout=30)
-            logger.info(f"技能执行成功: {name}")
-            return result
-        except asyncio.TimeoutError:
-            # 兜底取消 task（如果已定义且仍在运行）
-            task = locals().get("task")
-            if task is not None and hasattr(task, "cancel") and not task.done():
-                task.cancel()
-                try:
-                    await task
-                except BaseException:
-                    pass
-            logger.error(
-                "技能执行超时: %s, timeout=30s, error_code=%s",
-                name,
-                ErrorCode.SKILL_TIMEOUT.value,
-            )
-            return SkillResult(
-                success=False,
-                error="技能执行超时（30秒）",
-                data={"error_code": ErrorCode.SKILL_TIMEOUT.value},
-            )
-        except Exception as e:
-            logger.error(f"技能执行失败: {name}, 错误: {e}")
-            return SkillResult(
-                success=False,
-                error=str(e)
-            )
+        with _TRACER.start_as_current_span("skill.call") as span:
+            safe_set_attribute(span, "skill.name", name)
+            safe_set_attribute(span, "skill.kwargs_count", len(kwargs))
+            safe_set_attribute(span, "skill.timeout_sec", 30)
+
+            skill = self.get(name)
+            
+            if not skill:
+                safe_set_attribute(span, "skill.exists", False)
+                safe_set_attribute(span, "skill.success", False)
+                mark_span_error(span, description=f"skill_not_found:{name}")
+                return SkillResult(
+                    success=False,
+                    error=f"技能不存在: {name}"
+                )
+
+            safe_set_attribute(span, "skill.exists", True)
+            safe_set_attribute(span, "skill.class", skill.__class__.__name__)
+            
+            # 验证参数
+            if not skill.validate(**kwargs):
+                safe_set_attribute(span, "skill.validation_passed", False)
+                safe_set_attribute(span, "skill.success", False)
+                mark_span_error(span, description="parameter_validation_failed")
+                return SkillResult(
+                    success=False,
+                    error=f"参数验证失败"
+                )
+            safe_set_attribute(span, "skill.validation_passed", True)
+            
+            # 执行
+            task = None
+            try:
+                # 显式创建 task，避免 wait_for 被 monkeypatch/异常短路时泄漏未等待协程。
+                task = asyncio.create_task(skill.execute(**kwargs))
+                result = await asyncio.wait_for(task, timeout=30)
+                safe_set_attribute(span, "skill.success", bool(getattr(result, "success", False)))
+                if not getattr(result, "success", False):
+                    mark_span_error(span, description=getattr(result, "error", "skill_result_failed"))
+                else:
+                    mark_span_ok(span)
+                logger.info(f"技能执行成功: {name}")
+                return result
+            except asyncio.TimeoutError as e:
+                # 兜底取消 task（如果已定义且仍在运行）
+                if task is not None and hasattr(task, "cancel") and not task.done():
+                    task.cancel()
+                    try:
+                        await task
+                    except BaseException:
+                        pass
+                safe_set_attribute(span, "skill.success", False)
+                safe_set_attribute(span, "skill.error_code", ErrorCode.SKILL_TIMEOUT.value)
+                mark_span_error(span, e)
+                logger.error(
+                    "技能执行超时: %s, timeout=30s, error_code=%s",
+                    name,
+                    ErrorCode.SKILL_TIMEOUT.value,
+                )
+                return SkillResult(
+                    success=False,
+                    error="技能执行超时（30秒）",
+                    data={"error_code": ErrorCode.SKILL_TIMEOUT.value},
+                )
+            except Exception as e:
+                safe_set_attribute(span, "skill.success", False)
+                mark_span_error(span, e)
+                logger.error(f"技能执行失败: {name}, 错误: {e}")
+                return SkillResult(
+                    success=False,
+                    error=str(e)
+                )
     
     def _load_builtin_skills(self) -> None:
         """加载内置技能"""
