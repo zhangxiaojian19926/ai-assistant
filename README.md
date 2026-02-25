@@ -1,9 +1,9 @@
 # AI Assistant - 企业级自动化助手
 
-[![Version](https://img.shields.io/badge/version-0.4.0-blue.svg)](https://github.com/your-org/ai-assistant)
+[![Version](https://img.shields.io/badge/version-0.3.0-blue.svg)](https://github.com/your-org/ai-assistant)
 [![Python](https://img.shields.io/badge/python-3.11%2B-green.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
-[![Coverage](https://img.shields.io/badge/coverage-82%25-brightgreen.svg)](docs/API.md)
+[![Coverage](https://img.shields.io/badge/coverage-83%25-brightgreen.svg)](docs/API.md)
 
 企业级 AI 自动化助手，基于 FastAPI，包含安全沙箱执行、RBAC、OIDC 基线接入、可观测性、健康检查、审计日志与测试驱动工程体系。
 
@@ -15,7 +15,7 @@
 - 企业能力：RBAC、OIDC Bearer Token 基线、审计日志、密钥管理抽象、发布策略配置
 - 可观测性：`trace_id`、Prometheus `/metrics`、`/health`、`/ready`、Grafana 配置
 - 工程质量：多版本 CI（3.11/3.12/3.13）、覆盖率报告、性能/压测脚本与阈值门禁
-- 测试体系：`333` 个测试通过，覆盖率 `82%`
+- 测试体系：`353` 个测试通过，覆盖率 `83%`
 
 ## 新增功能列表（三个阶段）
 
@@ -143,9 +143,9 @@ uvicorn src.api.routes:app --host 0.0.0.0 --port 8000 --reload
 
 ### 当前状态（本地验证）
 
-- 全量测试：`333 passed`
-- 覆盖率：`82%`
-- 主要阶段 TDD 新增测试：`26` 个（Phase1/2/3）
+- 全量测试：`353 passed`
+- 覆盖率：`83%`
+- 主要阶段 TDD 测试：`52` 个（`tests/test_phase*.py`）
 
 ### 常用命令
 
@@ -212,5 +212,6 @@ API_KEY=test-key python scripts/stress_test.py \
 
 - `docs/API.md`：API 端点、认证、RBAC 说明
 - `docs/SECURITY.md`：安全配置与策略
+- `docs/PERFORMANCE_GATES.md`：性能基准与压测门禁说明（含 nightly 示例）
 - `docs/ROADMAP.md`：企业级提升路线图（30/60/90 天）
 - `CHANGELOG.md`：版本变更记录
