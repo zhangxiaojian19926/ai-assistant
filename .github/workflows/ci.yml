@@ -79,7 +79,7 @@ jobs:
         echo '```' >> "$GITHUB_STEP_SUMMARY"
 
     - name: Upload coverage artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: coverage-report
         path: |
@@ -240,7 +240,7 @@ jobs:
           --max-p95-ms 1000
 
     - name: Upload performance artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: performance-smoke
         path: artifacts/
