@@ -52,7 +52,7 @@ jobs:
 
       - name: Upload performance artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nightly-perf-${{ github.run_id }}
           path: artifacts/perf/
